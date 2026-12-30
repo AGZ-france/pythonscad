@@ -18,10 +18,12 @@ public:
   static const Feature ExperimentalLazyUnion;
   static const Feature ExperimentalPythonSeparateObjects;
   static const Feature ExperimentalVxORenderersIndexing;
-  static const Feature ExperimentalPredictibleOutput;
   static const Feature ExperimentalVectorSwizzle;
   static const Feature ExperimentalDiscretizationByError;
   static const Feature ExperimentalAiFeatures;
+#ifdef ENABLE_OCCT
+  static const Feature ExperimentalOcct;
+#endif
 #ifdef ENABLE_PYTHON
   static const Feature ExperimentalPythonEngine;
   static const Feature ExperimentalAddParameterPureFunction;

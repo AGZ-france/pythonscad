@@ -27,6 +27,7 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QPoint>
+#include <QPushButton>
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QShortcut>
@@ -114,20 +115,11 @@ QString normalizedSessionFilepathForJson(const QString& filepath)
 
 QString exportFormatIdentifier(FileFormat format)
 {
-#ifdef ENABLE_CGAL
-  if (format == FileFormat::PS) return QStringLiteral("ps");
-#endif
   return QString::fromStdString(fileformat::info(format).identifier);
 }
 
 bool exportFormatFromIdentifier(const QString& id, FileFormat& format)
 {
-#ifdef ENABLE_CGAL
-  if (id == QStringLiteral("ps")) {
-    format = FileFormat::PS;
-    return true;
-  }
-#endif
   if (!fileformat::fromIdentifier(id.toStdString(), format)) return false;
 
   // Ignore formats that are compiled out / not offered by the Export UI in this build.
@@ -135,9 +127,7 @@ bool exportFormatFromIdentifier(const QString& id, FileFormat& format)
 #ifdef ENABLE_LIB3MF
   case FileFormat::_3MF:
 #endif
-#ifdef ENABLE_CGAL
   case FileFormat::PS:
-#endif
   case FileFormat::ASCII_STL:
   case FileFormat::BINARY_STL:
   case FileFormat::OBJ:
@@ -526,10 +516,7 @@ bool TabManager::isMissingDesignDocumentPath(const QString& path)
   }
   const QFileInfo fi(path);
   const QString suffix = Importer::effectiveSuffixForOpen(path);
-  if (!Importer::knownFileExtensions.contains(suffix)) {
-    return false;
-  }
-  if (!Importer::knownFileExtensions[suffix].isEmpty()) {
+  if (!Importer::isDesignSuffix(suffix)) {
     return false;
   }
   // Permissive: only rule out a plain directory at the path; other non-files (e.g. some symlinks)
@@ -649,6 +636,17 @@ void TabManager::tabSwitched(int x)
   emit currentEditorChanged(editor);
 }
 
+bool TabManager::canCloseTabs() const
+{
+  // While a preview or render is running, the rendered tab's node tree is still in use (a render
+  // evaluates it in a worker thread), and closing that tab would free it.
+  if (GuiLocker::isLocked()) {
+    LOG(message_group::UI_Warning, _("Can't close a tab during a preview or render."));
+    return false;
+  }
+  return true;
+}
+
 void TabManager::closeTabRequested(int x)
 {
   assert(tabWidget != nullptr);
@@ -758,6 +756,9 @@ void TabManager::open(const QString& filename)
   for (auto edt : editorList) {
     if (filename == edt->filepath) {
       tabWidget->setCurrentWidget(edt);
+      // The tab may come from a restored session (or an earlier open) and hold an older
+      // version of the file. An explicit open must show what is on disk now.
+      syncExistingTabWithDisk(edt);
       return;
     }
   }
@@ -778,6 +779,47 @@ void TabManager::open(const QString& filename)
   } else {
     createTab(filename);
   }
+}
+
+void TabManager::syncExistingTabWithDisk(EditorInterface *edt)
+{
+  if (!edt || edt->filepath.isEmpty() || isSessionLaunchTokenPath(edt->filepath)) return;
+
+  QFile file(edt->filepath);
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+  QTextStream in(&file);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+  in.setEncoding(QStringConverter::Utf8);
+#else
+  in.setCodec("UTF-8");
+#endif
+  const QString diskText = in.readAll();
+  file.close();
+
+  if (diskText == edt->toPlainText()) return;
+
+  if (edt->isContentModified()) {
+    QMessageBox box(parent);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(QString(_("Open File")));
+    box.setText(QString(_("%1 is already open with unsaved changes that differ from the file on disk."))
+                  .arg(plainEditorTitleForMessages(edt)));
+    box.setInformativeText(_("Reload the file from disk and discard the unsaved changes?"));
+    QPushButton *reloadButton = box.addButton(_("Reload from disk"), QMessageBox::DestructiveRole);
+    QPushButton *keepButton = box.addButton(_("Keep my changes"), QMessageBox::RejectRole);
+    box.setDefaultButton(keepButton);
+    box.exec();
+    if (box.clickedButton() != reloadButton) return;
+  }
+
+  // refreshDocument() works on the current editor; setCurrentWidget() above made edt current.
+  editor = edt;
+  if (!refreshDocument()) return;
+  editor->setContentModified(false);
+  const auto [fname, fpath] = getEditorTabNameWithModifier(editor);
+  setEditorTabName(fname, fpath, editor);
+  updateTabIcon(editor);
+  emit editorContentReloaded(editor);
 }
 
 void TabManager::createTab(const QString& filename, bool initializeEmptyEditor)
@@ -1041,6 +1083,7 @@ void TabManager::closeTab()
 
 void TabManager::closeAllButThisTab()
 {
+  if (!canCloseTabs()) return;
   applyAction(QObject::sender(), [this](int idx, EditorInterface *) {
     int total = count();
     for (int i = total - 1; i >= 0; i--) {
@@ -1149,7 +1192,7 @@ void TabManager::openTabFile(const QString& filename)
   QFileInfo fileinfo(filename);
   const QString absPath = fileinfo.absoluteFilePath();
   const QString suffix = Importer::effectiveSuffixForOpen(filename);
-  if (!Importer::knownFileExtensions.contains(suffix)) {
+  if (!Importer::isDesignSuffix(suffix) && !Importer::isImportSuffix(suffix)) {
     editor->setPlainText("");
     editor->diskBacked = false;
     if (!fileinfo.exists() || !fileinfo.isFile()) {
@@ -1172,13 +1215,16 @@ void TabManager::openTabFile(const QString& filename)
     return;
   }
 
-  const auto cmd = Importer::knownFileExtensions[suffix];
-  if (!cmd.isEmpty()) {
+  if (Importer::isImportSuffix(suffix)) {
     editor->filepath.clear();
     editor->diskBacked = false;
+#ifdef ENABLE_PYTHON
     editor->language = LANG_PYTHON;
+#else
+    editor->language = LANG_SCAD;
+#endif
     editor->languageManuallySet = true;
-    editor->setPlainText(cmd.arg(filename));
+    editor->setPlainText(Importer::importStatement(absPath, editor->language, /*withHeader=*/true));
     refreshDocument();
 
     auto [fname, fpath] = getEditorTabNameWithModifier(editor);
@@ -1234,6 +1280,7 @@ void TabManager::openTabFile(const QString& filename)
   auto [fname, fpath] = getEditorTabNameWithModifier(editor);
   setEditorTabName(fname, fpath, editor);
   parent->setWindowTitle(fname);
+  parent->updateDockTitles();
   editor->clearTemporaryFile();
 
   emit editorContentReloaded(editor);
@@ -1500,6 +1547,7 @@ bool TabManager::hasDirtyTabs()
 {
   for (auto *mainWin : scadApp->windowManager.getWindows()) {
     auto *tm = mainWin->tabManager;
+    if (!tm) continue;  // window still under construction
     for (auto *edt : tm->editorList) {
       if (edt->isContentModified() || edt->parameterWidget->isModified() || edt->sessionMetadataModified)
         return true;
@@ -1676,7 +1724,8 @@ bool TabManager::saveGlobalSession(const QString& path, QString *error, bool sho
   std::vector<MainWindow *> windowOrder;
   windowOrder.reserve(static_cast<size_t>(scadApp->windowManager.getWindows().size()));
   for (auto *mainWin : scadApp->windowManager.getWindows()) {
-    windowOrder.push_back(mainWin);
+    // Skip windows still under construction (tabManager not created yet).
+    if (mainWin->tabManager) windowOrder.push_back(mainWin);
   }
   std::sort(windowOrder.begin(), windowOrder.end(), [](const MainWindow *a, const MainWindow *b) {
     return reinterpret_cast<std::uintptr_t>(a) < reinterpret_cast<std::uintptr_t>(b);
@@ -2380,6 +2429,7 @@ bool TabManager::saveAs(EditorInterface *edt, const QString& filepath)
     auto [fname, fpath] = getEditorTabNameWithModifier(edt);
     setEditorTabName(fname, fpath, edt);
     parent->setWindowTitle(fname);
+    parent->updateDockTitles();
     edt->clearTemporaryFile();
   }
   return saveOk;
@@ -2450,7 +2500,7 @@ bool TabManager::saveACopy(EditorInterface *edt)
 
   QSaveFile file(savefile);
   if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-    saveError(file, _("Failed to open file for writing"), path);
+    saveError(file, _("Failed to open file for writing"), savefile);
     return false;
   }
   QTextStream writer(&file);

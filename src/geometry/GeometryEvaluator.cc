@@ -1,4 +1,7 @@
 #include "geometry/GeometryEvaluator.h"
+#ifdef ENABLE_OCCT
+#include "geometry/brep/BRepGeometry.h"
+#endif
 
 #include <algorithm>
 #include <cassert>
@@ -27,8 +30,12 @@
 #include "core/PullNode.h"
 #include "core/DebugNode.h"
 #include "core/RepairNode.h"
+#include "core/CheckNode.h"
+#include "geometry/facing_check.h"
+#include <sstream>
+#include "geometry/slope_check.h"
+#include "geometry/select_check.h"
 #include "core/WrapNode.h"
-#include "glview/ColorMap.h"
 #include "geometry/Barcode1d.h"
 #include "core/State.h"
 #include "core/TextNode.h"
@@ -120,7 +127,12 @@ std::shared_ptr<const Geometry> GeometryEvaluator::evaluateGeometry(const Abstra
         bool convex = bool(
           ps->convexValue());  // bool is true only if tribool is true, (not indeterminate and not false)
         if (!convex) {
+#ifdef ENABLE_OCCT
+          ps = BRepUtils::carryExact(
+            *ps, std::shared_ptr<const PolySet>(PolySetUtils::tessellate_faces(*ps)));
+#else
           ps = PolySetUtils::tessellate_faces(*ps);
+#endif
         }
       }
       return ps;
@@ -586,8 +598,19 @@ std::vector<IndexedFace> mergeTriangles(const std::vector<IndexedFace> polygons,
 
     for (unsigned int k = 0; k < polygons_sorted[i].size(); k++) {
       IndexedFace poly = polygons_sorted[i][k];
+      const Vector4d poly_plane = calcTriangleNormal(vert, poly);
       for (unsigned int l = 0; l < polygons_sorted[i_].size(); l++) {
         IndexedFace hole = polygons_sorted[i_][l];
+        // The buckets were paired by roughly opposite normals and opposite
+        // plane offsets only. That does not make them the same plane: all
+        // planes through the origin have offset 0 (e.g. the walls of a
+        // wrap()ped letter), and the direction tolerance is loose. A face from
+        // another plane would be pulled in as a "hole" - pointInPolygon below
+        // projects onto the polygon's plane - and torn out of its own face.
+        bool coplanar = true;
+        for (int vi : hole)
+          if (fabs(poly_plane.head<3>().dot(vert[vi]) - poly_plane[3]) > 0.001) coplanar = false;
+        if (!coplanar) continue;
         //				// holes dont intersect with the polygon, so its sufficent to
         // check, if one point of the hole is inside the polygon
         if (mergeTrianglesOpposite(poly, hole)) {
@@ -692,8 +715,19 @@ std::vector<IndexedColorFace> mergeTriangles(const std::vector<IndexedColorFace>
 
     for (unsigned int k = 0; k < polygons_sorted[i].size(); k++) {
       IndexedFace poly = polygons_sorted[i][k];
+      const Vector4d poly_plane = calcTriangleNormal(vert, poly);
       for (unsigned int l = 0; l < polygons_sorted[i_].size(); l++) {
         IndexedFace hole = polygons_sorted[i_][l];
+        // The buckets were paired by roughly opposite normals and opposite
+        // plane offsets only. That does not make them the same plane: all
+        // planes through the origin have offset 0 (e.g. the walls of a
+        // wrap()ped letter), and the direction tolerance is loose. A face from
+        // another plane would be pulled in as a "hole" - pointInPolygon below
+        // projects onto the polygon's plane - and torn out of its own face.
+        bool coplanar = true;
+        for (int vi : hole)
+          if (fabs(poly_plane.head<3>().dot(vert[vi]) - poly_plane[3]) > 0.001) coplanar = false;
+        if (!coplanar) continue;
         //				// holes dont intersect with the polygon, so its sufficent to
         // check, if one point of the hole is inside the polygon
         if (mergeTrianglesOpposite(poly, hole)) {
@@ -1462,10 +1496,6 @@ std::shared_ptr<const Geometry> offset3D(const std::shared_ptr<const PolySet>& p
   }
 }
 
-std::unique_ptr<const Geometry> createFilletInt(std::shared_ptr<const PolySet> ps,
-                                                std::vector<bool> corner_selected, double r_, int bn,
-                                                double minang, double min_edge_len = 0);
-
 Vector3d createFilletRound(Vector3d pt)
 {
   double x = ((int)(pt[0] * 1e6)) / 1e6;
@@ -1475,6 +1505,22 @@ Vector3d createFilletRound(Vector3d pt)
 }
 
 namespace {
+
+#ifdef ENABLE_CGAL
+// CGALUtils::applyUnion3D()/applyOperator3D() take a CsgOpNode by reference
+// but don't read it. Implicit unions (group, transform, for, root, ...) are no
+// CsgOpNode, and binding *nullptr to that reference is undefined behaviour:
+// clang (-O2) then assumes the pointer is non-null and drops later
+// "csgOpNode == nullptr" checks. Pass this placeholder instead.
+const CsgOpNode& cgalOpNode(const CsgOpNode *node)
+{
+  if (node != nullptr) return *node;
+  static const CsgOpNode placeholder(
+    std::make_shared<ModuleInstantiation>("", AssignmentList{}, Location::NONE),
+    OpenSCADOperator::UNION);
+  return placeholder;
+}
+#endif
 
 // Boolean triangulation can leave seam edges too short for a stable fillet
 // patch. Treat edges below 5% of the requested radius as numerical slivers.
@@ -1742,7 +1788,9 @@ std::unique_ptr<const Geometry> addFillets(std::shared_ptr<const Geometry> resul
     corner_selected.push_back(sel);
   }
 
-  return createFilletInt(psr, corner_selected, r, fn, 30.0, FILLET_SLIVER_EDGE_RATIO * std::fabs(r));
+  // A seam edge joins two seam vertices.
+  auto seam_edge = [&corner_selected](int a, int b) { return corner_selected[a] && corner_selected[b]; };
+  return createFilletInt(psr, seam_edge, r, fn, 30.0, FILLET_SLIVER_EDGE_RATIO * std::fabs(r));
 }
 
 double concat_round(double x)
@@ -1804,12 +1852,35 @@ GeometryEvaluator::ResultObject GeometryEvaluator::applyToChildren3D(const Abstr
           pt[2] = concat_round(pt[2]);
           builder.addVertex(pt);
         }
-        if (ps->color_indices.size() > i) builder.endPolygon(ps->colors[ps->color_indices[i]]);
+        if (ps->color_indices.size() > i && ps->color_indices[i] >= 0 &&
+            static_cast<size_t>(ps->color_indices[i]) < ps->colors.size())
+          builder.endPolygon(ps->colors[ps->color_indices[i]]);
         else builder.endPolygon();
       }
     }
     if (!any) break;
     auto geom_u = builder.build();
+#ifdef ENABLE_OCCT
+    // NURBS surfaces (nurbs_surface(), nurbs polyhedra) are sewn exactly as
+    // well, so concat() of patches exports as an exact STEP solid.
+    if (BRepUtils::enabled()) {
+      std::vector<std::shared_ptr<const ExactShape>> exacts;
+      for (const auto& item : children) {
+        if (!std::dynamic_pointer_cast<const PolySet>(item.second)) continue;
+        auto exact = BRepUtils::exactOf(item.second.get());
+        if (!exact || !exact->sewable()) {
+          exacts.clear();
+          break;
+        }
+        exacts.push_back(std::move(exact));
+      }
+      if (!exacts.empty()) {
+        std::shared_ptr<const Geometry> sewn(
+          BRepUtils::attachExact(std::move(geom_u), ExactShape::sewn(std::move(exacts))));
+        return ResultObject::mutableResult(sewn);
+      }
+    }
+#endif
     std::shared_ptr<const Geometry> geom_s(geom_u.release());
     return ResultObject::mutableResult(geom_s);
   }
@@ -1833,12 +1904,23 @@ GeometryEvaluator::ResultObject GeometryEvaluator::applyToChildren3D(const Abstr
         return ResultObject::mutableResult(geom_s);
         // csgResult = ManifoldUtils::createManifoldFromGeometry(geom_s);
       }
+#ifdef ENABLE_OCCT
+      if (auto exact = BRepUtils::attachBoolean(op, actualchildren, csgResult); exact != csgResult) {
+        return ResultObject::constResult(exact);
+      }
+#endif
       return ResultObject::mutableResult(csgResult);
     }
 #endif
 #ifdef ENABLE_CGAL
-    return ResultObject::constResult(std::shared_ptr<const Geometry>(
-      CGALUtils::applyUnion3D(*csgOpNode, actualchildren.begin(), actualchildren.end())));
+    std::shared_ptr<const Geometry> cgalResult(
+      CGALUtils::applyUnion3D(cgalOpNode(csgOpNode), actualchildren.begin(), actualchildren.end()));
+#ifdef ENABLE_OCCT
+    if (csgOpNode == nullptr || csgOpNode->r == 0) {
+      cgalResult = BRepUtils::attachBoolean(op, actualchildren, cgalResult);
+    }
+#endif
+    return ResultObject::constResult(cgalResult);
 #else
     assert(false && "No boolean backend available");
 #endif
@@ -1889,12 +1971,24 @@ GeometryEvaluator::ResultObject GeometryEvaluator::applyToChildren3D(const Abstr
         //	csgResult = ManifoldUtils::createManifoldFromGeometry(geom_s);
         return ResultObject::mutableResult(geom_s);
       } while (0);
+#ifdef ENABLE_OCCT
+      if (auto exact = BRepUtils::attachBoolean(op, children, csgResult); exact != csgResult) {
+        return ResultObject::constResult(exact);
+      }
+#endif
       return ResultObject::mutableResult(csgResult);
     }
 #endif
 #ifdef ENABLE_CGAL
     const CsgOpNode *csgOpNode = dynamic_cast<const CsgOpNode *>(&node);
-    return ResultObject::constResult(CGALUtils::applyOperator3D(*csgOpNode, children, op));
+    std::shared_ptr<const Geometry> cgalResult =
+      CGALUtils::applyOperator3D(cgalOpNode(csgOpNode), children, op);
+#ifdef ENABLE_OCCT
+    if (csgOpNode == nullptr || csgOpNode->r == 0) {
+      cgalResult = BRepUtils::attachBoolean(op, children, cgalResult);
+    }
+#endif
+    return ResultObject::constResult(cgalResult);
 #else
     assert(false && "No boolean backend available");
 #endif
@@ -2184,7 +2278,11 @@ std::unique_ptr<Polygon2d> GeometryEvaluator::applyToChildren2D(const AbstractNo
 
   if (children.size() == 1 && op != OpenSCADOperator::OFFSET) {
     if (children[0]) {
+#ifdef ENABLE_OCCT
+      return BRepUtils::carryExact2D(*children[0], std::make_unique<Polygon2d>(*children[0]));  // Copy
+#else
       return std::make_unique<Polygon2d>(*children[0]);  // Copy
+#endif
     } else {
       return nullptr;
     }
@@ -2219,7 +2317,11 @@ std::unique_ptr<Polygon2d> GeometryEvaluator::applyToChildren2D(const AbstractNo
   if (csgOpNode != nullptr && csgOpNode->r != 0 && pol) {
     return addFillets2D(std::move(pol), children, csgOpNode->r, csgOpNode->fn);
   }
+#ifdef ENABLE_OCCT
+  return BRepUtils::attachBoolean2D(op, children, std::move(pol));
+#else
   return pol;
+#endif
 }
 
 std::unique_ptr<Barcode1d> GeometryEvaluator::applyToChildren1D(const AbstractNode& node,
@@ -2272,9 +2374,13 @@ Response GeometryEvaluator::visit(State& state, const ColorNode& node)
       // First union all children
       ResultObject res = applyToChildren(node, OpenSCADOperator::UNION);
       if ((geom = res.constptr())) {
-        auto mutableGeom = res.asMutableGeometry();
-        if (mutableGeom) mutableGeom->setColor(node.color);
-        geom = mutableGeom;
+        // Like in preview, a color with no components set (e.g. color(undef)) leaves the
+        // colors of the children alone. A partial color (e.g. only alpha) is still applied.
+        if (node.color.hasRgb() || node.color.hasAlpha()) {
+          auto mutableGeom = res.asMutableGeometry();
+          if (mutableGeom) mutableGeom->setColor(node.color);
+          geom = mutableGeom;
+        }
       }
     } else {
       geom = smartCacheGet(node, state.preferNef());
@@ -2453,7 +2559,11 @@ Response GeometryEvaluator::visit(State& state, const LeafNode& node)
       assert(geom);
       if (const auto polygon = std::dynamic_pointer_cast<const Polygon2d>(geom)) {
         if (!polygon->isSanitized()) {
+#ifdef ENABLE_OCCT
+          geom = BRepUtils::carryExact2D(*polygon, ClipperUtils::sanitize(*polygon));
+#else
           geom = ClipperUtils::sanitize(*polygon);
+#endif
         }
       } else if (const auto ps = std::dynamic_pointer_cast<const PolySet>(geom)) {
         //        assert(!ps->hasDegeneratePolygons());
@@ -2542,7 +2652,11 @@ Response GeometryEvaluator::visit(State& state, const TransformNode& node)
             assert(polygons);
 
             geom = polygons;
+#ifdef ENABLE_OCCT
+            BRepUtils::transform2d(*polygons, node.matrix);
+#else
             polygons->transform3d(node.matrix);
+#endif
           } break;
           case 3: {
             auto mutableGeom = res.asMutableGeometry();
@@ -2795,13 +2909,13 @@ static std::unique_ptr<Geometry> extrudePath(const PathExtrudeNode& node, const 
 
 #ifdef ENABLE_PYTHON
       if (node.twist_func != NULL) {
-        cur_twist = python_doublefunc(node.twist_func, length_os[i]);
+        cur_twist = python_doublefunc(node.twist_func, length_os[i % m]);
       } else
 #endif
-        cur_twist = node.twist * length_os[i];
+        cur_twist = node.twist * length_os[i % m];
 
-      double cur_scalex = 1.0 + (node.scale_x - 1.0) * length_os[i];
-      double cur_scaley = 1.0 + (node.scale_y - 1.0) * length_os[i];
+      double cur_scalex = 1.0 + (node.scale_x - 1.0) * length_os[i % m];
+      double cur_scaley = 1.0 + (node.scale_y - 1.0) * length_os[i % m];
       Outline2d profilemod;
 #ifdef ENABLE_PYTHON
       if (node.profile_func != NULL) {
@@ -2935,7 +3049,12 @@ Response GeometryEvaluator::visit(State& state, const LinearExtrudeNode& node)
         const auto polygons = std::dynamic_pointer_cast<const Polygon2d>(geometry);
         const auto barcode1d = std::dynamic_pointer_cast<const Barcode1d>(geometry);
 
+#ifdef ENABLE_OCCT
+        if (polygons != nullptr)
+          geom = BRepUtils::linearExtrude(node, *polygons, extrudePolygon(node, *polygons));
+#else
         if (polygons != nullptr) geom = extrudePolygon(node, *polygons);
+#endif
         if (barcode1d != nullptr) geom = extrudeBarcode(node, *barcode1d);
 
         if (geom == nullptr) geom = {};
@@ -2989,7 +3108,12 @@ Response GeometryEvaluator::visit(State& state, const RotateExtrudeNode& node)
       const auto polygons = std::dynamic_pointer_cast<const Polygon2d>(geometry);
       const auto barcode1d = std::dynamic_pointer_cast<const Barcode1d>(geometry);
 
+#ifdef ENABLE_OCCT
+      if (polygons != nullptr)
+        geom = BRepUtils::rotateExtrude(node, *polygons, rotatePolygon(node, *polygons));
+#else
       if (polygons != nullptr) geom = rotatePolygon(node, *polygons);
+#endif
       if (barcode1d != nullptr) geom = rotateBarcode(node, *barcode1d);
       if (geom == nullptr) geom = {};
     } else {
@@ -3602,8 +3726,7 @@ static std::unique_ptr<PolySet> debugObject(const DebugNode& node, const PolySet
   *psx = *ps;
 
   if (psx->color_indices.size() < psx->indices.size()) {
-    auto cs = ColorMap::instance().defaultColorScheme();
-    Color4f def_color = ColorMap::getColor(cs, RenderColor::OPENCSG_FACE_FRONT_COLOR);
+    Color4f def_color;
     int defind = psx->colors.size();
     psx->colors.push_back(def_color);
     while (psx->color_indices.size() < psx->indices.size()) {
@@ -3769,6 +3892,123 @@ Response GeometryEvaluator::visit(State& state, const RepairNode& node)
   return Response::ContinueTraversal;
 }
 
+/*!
+   Design rule checks (CheckNode): internal(), external(), slope(),
+   overhang(), draft(). A summary is logged, the geometry is the error solid
+   of the check, empty if the design is clean.
+ */
+Response GeometryEvaluator::visit(State& state, const CheckNode& node)
+{
+  if (state.isPrefix() && isSmartCached(node)) return Response::PruneTraversal;
+  if (!state.isPostfix()) return Response::ContinueTraversal;
+  if (isSmartCached(node)) {
+    addToParent(state, node, smartCacheGet(node, false));
+    node.progress_report();
+    return Response::ContinueTraversal;
+  }
+
+  constexpr size_t max_hulls = 20000;
+  std::shared_ptr<const Geometry> geom;
+  std::vector<std::shared_ptr<const Geometry>> bodies;
+  if ((node.type == CheckNode::Type::External || node.type == CheckNode::Type::Select) &&
+      node.children.size() == 2) {
+    // Sammle die zwei children separat (nicht UNION!)
+    for (const auto& item : collectChildren3D(node)) {
+      bodies.push_back(item.second);
+    }
+  } else {
+    const std::shared_ptr<const Geometry> body =
+      applyToChildren3D(node, OpenSCADOperator::UNION).constptr();
+    if (body) bodies.push_back(body);
+  }
+
+  BoundingBox bb;
+  for (const auto& g : bodies)
+    if (g) bb.extend(g->getBoundingBox());
+  const double diag = bb.isEmpty() ? 0.0 : bb.sizes().norm();
+  const double grow = node.grow >= 0 ? node.grow : 1e-3 * diag;  // automatic: 0.1 % of the part size
+
+  if (node.isFacing()) {
+    // internal / external: facing surfaces closer than d
+    FacingCheck::Options opt;
+    opt.min_angle_deg = node.min_angle;
+    opt.alpha_deg = node.alpha;
+    opt.occlusion = node.occlusion;
+    opt.build_hulls = false;  // errorGeometry() works from the pairs alone
+    FacingCheck::Result res;
+    bool checked = false;
+    if (bodies.size() == 2) {
+      const auto a = bodies[0] ? PolySetUtils::getGeometryAsPolySet(bodies[0]) : nullptr;
+      const auto b = bodies[1] ? PolySetUtils::getGeometryAsPolySet(bodies[1]) : nullptr;
+      if (a && b) {
+        res = FacingCheck::checkBetween(*a, *b, node.distance, opt);
+        checked = true;
+      }
+    } else if (bodies.size() == 1) {
+      const auto ps = PolySetUtils::getGeometryAsPolySet(bodies[0]);
+      if (ps) {
+        res = FacingCheck::check(*ps, node.facingMode(), node.distance, opt);
+        checked = true;
+      }
+    }
+    if (checked && res.clean()) {
+      LOG(message_group::NONE, "%1$s: passed", node.toString());
+    } else if (checked) {
+      LOG(message_group::Warning, node.modinst->location(), this->tree.getDocumentPath(),
+          "%1$s: %2$d violations, minimum %3$g", node.toString(), res.violation_count, res.min_distance);
+      // errorGeometry() keeps up to 4 partners per violating triangle
+      constexpr size_t max_pairs = 200000;
+      size_t bad_tris = 0;
+      for (double t : res.tri_min_distance) bad_tris += t < node.distance;
+      if (4 * bad_tris > max_pairs) {
+        LOG(message_group::Warning, node.modinst->location(), this->tree.getDocumentPath(),
+            "%1$s: error solid may leave out the least severe of %2$d violating triangles", node.name(),
+            bad_tris);
+      }
+      geom = FacingCheck::errorGeometry(res, node.facingMode(), bodies, max_pairs, grow);
+    }
+  } else if (node.type == CheckNode::Type::Select && bodies.size() == 2) {
+    // select: spatial relationship filtering
+    const auto a = PolySetUtils::getGeometryAsPolySet(bodies[0]);
+    const auto b = PolySetUtils::getGeometryAsPolySet(bodies[1]);
+    if (a && b) {
+      SelectCheck::Options opt;
+      opt.relation = node.select_relation;
+      const SelectCheck::Result res = SelectCheck::check(*a, *b, opt);
+      if (res.clean()) {
+        LOG(message_group::NONE, "%1$s: passed (all parts match relation)", node.toString());
+      } else {
+        LOG(message_group::Warning, node.modinst->location(), this->tree.getDocumentPath(),
+            "%1$s: %2$d part(s) do not match relation", node.toString(), res.count);
+      }
+      // The result is the selection itself, used like any other object, so
+      // it is returned as is (no grow) and also when every part matches.
+      geom = res.selected;
+    }
+  } else if (node.type == CheckNode::Type::Slope && bodies.size() == 1) {
+    // slope / overhang / draft: face angle window and undercuts
+    const auto ps = PolySetUtils::getGeometryAsPolySet(bodies[0]);
+    if (ps) {
+      const SlopeCheck::Result res = SlopeCheck::check(*ps, node.slope);
+      if (res.clean()) {
+        LOG(message_group::NONE, "%1$s: passed", node.toString());
+      } else {
+        std::ostringstream msg;
+        msg << res.count << " faces, " << res.angle_count << " out of angle";
+        if (res.angle_count) msg << " (worst " << std::round(res.worst_deg * 100) / 100 + 0.0 << " deg)";
+        msg << ", " << res.undercut_count << " undercut";
+        LOG(message_group::Warning, node.modinst->location(), this->tree.getDocumentPath(), "%1$s: %2$s",
+            node.toString(), msg.str());
+        geom = SlopeCheck::errorGeometry(res, bodies[0], 5e-3 * diag, grow, max_hulls);
+      }
+    }
+  }
+  if (!geom) geom = PolySet::createEmpty();
+  addToParent(state, node, geom);
+  node.progress_report();
+  return Response::ContinueTraversal;
+}
+
 Response GeometryEvaluator::visit(State& state, const WrapNode& node)
 {
   std::shared_ptr<const Geometry> newgeom;
@@ -3830,7 +4070,7 @@ std::shared_ptr<Polygon2d> createDetailProjection(const std::shared_ptr<const Ge
   std::vector<Vector4d> normals, new_normals;
   std::vector<int> face_parents;
 
-  auto defcolor = *OpenSCAD::parse_color("#f9d72c");
+  Color4f defcolor;
   normals = calcTriangleNormals(ps->vertices, ps->indices);
   std::vector<IndexedColorFace> colorIndices;
   for (int i = 0; i < ps->indices.size(); i++) {
@@ -3881,8 +4121,8 @@ std::shared_ptr<const Geometry> GeometryEvaluator::projectionNoCut(const Project
 #endif
 
   std::vector<std::shared_ptr<const Polygon2d>> tmp_geom;
-  for (const auto& [chnode, chgeom] : this->visitedchildren[node.index()]) {
-    if (chnode->modinst->isBackground()) continue;
+  for (const auto& [chnode, chgeom] : collectChildren3D(node)) {
+    if (!chgeom) continue;
 
     // Clipper version of Geometry projection
     // Clipper doesn't handle meshes very well.

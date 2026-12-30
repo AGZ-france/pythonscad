@@ -60,28 +60,21 @@
 #include "utils/printutils.h"
 namespace fs = std::filesystem;
 #include <boost/assign/std/vector.hpp>
+#ifdef ENABLE_OCCT
+#include "geometry/brep/BRepGeometry.h"
+#endif
 using namespace boost::assign;  // bring 'operator+=()' into scope
 
 static std::shared_ptr<AbstractNode> do_import(const std::shared_ptr<const ModuleInstantiation>& inst,
                                                Arguments arguments, ImportType type)
 {
-  Parameters parameters = Parameters::parse(
-    std::move(arguments), inst->location(), {"file", "layer", "convexity", "origin", "scale"},
-    {"width", "height", "filename", "layername", "center", "dpi", "id"});
+  Parameters parameters = Parameters::parse(std::move(arguments), inst->location(),
+                                            {"file", "layer", "convexity", "origin", "scale"},
+                                            {"width", "height", "center", "dpi", "id"});
 
   const auto& v = parameters["file"];
-  std::string filename;
-  if (v.isDefined()) {
-    filename = lookup_file(v.isUndefined() ? "" : v.toString(),
-                           inst->location().filePath().parent_path().string(), ".");
-  } else {
-    const auto& filename_val = parameters["filename"];
-    if (!filename_val.isUndefined()) {
-      LOG(message_group::Deprecated, "filename= is deprecated. Please use file=");
-    }
-    filename = lookup_file(filename_val.isUndefined() ? "" : filename_val.toString(),
-                           inst->location().filePath().parent_path().string(), ".");
-  }
+  const std::string filename =
+    lookup_file(v.isUndefined() ? "" : v.toString(), inst->location().filePath().parent_path().string());
   if (!filename.empty()) handle_dep(filename);
   ImportType actualtype = type;
   if (actualtype == ImportType::UNKNOWN) {
@@ -108,12 +101,6 @@ static std::shared_ptr<AbstractNode> do_import(const std::shared_ptr<const Modul
   const auto& layerval = parameters["layer"];
   if (layerval.isDefined()) {
     node->layer = layerval.toString();
-  } else {
-    const auto& layername = parameters["layername"];
-    if (layername.isDefined()) {
-      LOG(message_group::Deprecated, "layername= is deprecated. Please use layer=");
-      node->layer = layername.toString();
-    }
   }
   const auto& idval = parameters["id"];
   if (idval.isDefined()) {
@@ -210,6 +197,11 @@ std::unique_ptr<const Geometry> ImportNode::createGeometry() const
     break;
   }
   case ImportType::STEP: {
+#ifdef ENABLE_OCCT
+    // OpenCASCADE reads any STEP geometry (curved surfaces included) and keeps it exact
+    g = BRepUtils::importStep(this->filename, this->discretizer, loc);
+    if (g) break;
+#endif
     g = import_step(this->filename, loc);
     break;
   }

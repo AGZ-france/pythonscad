@@ -2,7 +2,7 @@ name: Build Debian packages
 
 on:
   release:
-    types: [created]
+    types: [published]
   workflow_dispatch:
     inputs:
       upload_to_release:
@@ -378,6 +378,11 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Install APT repository tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils
 
       - name: Download packages from GitHub Release
         run: |

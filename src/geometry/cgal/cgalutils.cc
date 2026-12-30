@@ -25,12 +25,13 @@
 #include "geometry/Reindexer.h"
 #include "geometry/cgal/cgal.h"
 #include "geometry/linalg.h"
-#include "glview/ColorMap.h"
-#include "glview/RenderSettings.h"
 #include "utils/degree_trig.h"
 #include "utils/printutils.h"
 #ifdef ENABLE_MANIFOLD
 #include "geometry/manifold/ManifoldGeometry.h"
+#endif
+#ifdef ENABLE_OCCT
+#include "geometry/brep/BRepGeometry.h"
 #endif
 
 #include <cstddef>
@@ -59,9 +60,33 @@ std::unique_ptr<CGALNefGeometry> createNefPolyhedronFromPolySet(const PolySet& p
 
   // Since is_convex doesn't work well with non-planar faces,
   // we tessellate the polyset before checking.
-  PolySet psq(ps);
+  //
+  // Vertices are quantized to a grid to reduce the cost of exact arithmetic and to make
+  // almost-planar faces planar. However, if vertices are closer to each other than the grid
+  // resolution, quantization may invert or degenerate faces, creating a self-intersecting mesh
+  // which results in a corrupt Nef polyhedron (see issue #6582). In that case, retry with
+  // successively finer grids. Using power-of-two resolutions keeps the vertices exactly
+  // representable with small rationals.
+  constexpr int max_refinements = 3;
+  constexpr double refinement_factor = 16.0;
+  double grid_resolution = GRID_FINE;
+  std::unique_ptr<PolySet> quantized;
   std::vector<Vector3d> points3d;
-  psq.quantizeVertices(&points3d);
+  for (int i = 0;; ++i) {
+    quantized = std::make_unique<PolySet>(ps);
+    points3d.clear();
+    const size_t num_invalidated = quantized->quantizeVertices(&points3d, grid_resolution);
+    if (num_invalidated == 0) break;
+    if (i == max_refinements) {
+      LOG(message_group::Warning,
+          "Vertex quantization inverted or collapsed %1$d faces; CGAL operations may fail.",
+          num_invalidated);
+      break;
+    }
+    PRINTDB("Vertex quantization invalidated %d faces; refining grid", num_invalidated);
+    grid_resolution /= refinement_factor;
+  }
+  const PolySet& psq = *quantized;
   auto ps_tri = PolySetUtils::tessellate_faces(psq);
   if (ps_tri->isConvex()) {
     using Hull_kernel = CGAL::Epick;
@@ -92,7 +117,7 @@ std::unique_ptr<CGALNefGeometry> createNefPolyhedronFromPolySet(const PolySet& p
   auto plane_error = false;
   try {
     CGAL_Polyhedron P;
-    auto err = CGALUtils::createPolyhedronFromPolySet(psq, P);
+    auto err = CGALUtils::createPolyhedronFromPolySet(psq, P, grid_resolution);
     if (!err) {
       if (!P.is_closed()) {
         LOG(message_group::Error, "The given mesh is not closed! Unable to convert to CGALNefGeometry.");
@@ -116,7 +141,7 @@ std::unique_ptr<CGALNefGeometry> createNefPolyhedronFromPolySet(const PolySet& p
   }
   if (plane_error) try {
       CGAL_Polyhedron P;
-      auto err = CGALUtils::createPolyhedronFromPolySet(*ps_tri, P);
+      auto err = CGALUtils::createPolyhedronFromPolySet(*ps_tri, P, grid_resolution);
       if (!err) {
         PRINTDB("Polyhedron is closed: %d", P.is_closed());
         PRINTDB("Polyhedron is valid: %d", P.is_valid(false, 0));
@@ -263,8 +288,16 @@ bool is_approximately_convex(const PolySet& ps)
 std::shared_ptr<const CGALNefGeometry> getNefPolyhedronFromGeometry(
   const std::shared_ptr<const Geometry>& geom)
 {
+#ifdef ENABLE_OCCT
+  // Keep an exact solid attached through the conversion to the CGAL backend
+  auto carry = [&geom](std::shared_ptr<const CGALNefGeometry> nef) {
+    return BRepUtils::carryExact(*geom, std::move(nef));
+  };
+#else
+  auto carry = [](std::shared_ptr<const CGALNefGeometry> nef) { return nef; };
+#endif
   if (auto ps = std::dynamic_pointer_cast<const PolySet>(geom)) {
-    return std::shared_ptr<CGALNefGeometry>(createNefPolyhedronFromPolySet(*ps));
+    return carry(std::shared_ptr<CGALNefGeometry>(createNefPolyhedronFromPolySet(*ps)));
   } else if (auto poly2d = std::dynamic_pointer_cast<const Polygon2d>(geom)) {
     std::shared_ptr<PolySet> ps(poly2d->tessellate());
     return std::shared_ptr<CGALNefGeometry>(createNefPolyhedronFromPolySet(*ps));
@@ -272,7 +305,7 @@ std::shared_ptr<const CGALNefGeometry> getNefPolyhedronFromGeometry(
     return nef;
 #if ENABLE_MANIFOLD
   } else if (auto mani = std::dynamic_pointer_cast<const ManifoldGeometry>(geom)) {
-    return std::shared_ptr<CGALNefGeometry>(createNefPolyhedronFromPolySet(*mani->toPolySet()));
+    return carry(std::shared_ptr<CGALNefGeometry>(createNefPolyhedronFromPolySet(*mani->toPolySet())));
 #endif
   }
   return nullptr;
@@ -408,9 +441,8 @@ std::unique_ptr<PolySet> createPolySetFromNefPolyhedron3(const CGAL_Nef_polyhedr
 
   auto polyset = PolySet::createEmpty();
   polyset->colors.reserve(2);
-  auto colorScheme = ColorMap::instance().findColorScheme(RenderSettings::inst()->colorscheme);
-  polyset->colors.push_back(ColorMap::getColor(*colorScheme, RenderColor::CGAL_FACE_FRONT_COLOR));
-  polyset->colors.push_back(ColorMap::getColor(*colorScheme, RenderColor::CGAL_FACE_BACK_COLOR));
+  polyset->colors.push_back(Color4f());
+  polyset->colors.push_back(Color4f::defaultCutout());
 
   polyset->vertices.reserve(verts.size());
   for (const auto& v : verts) {
@@ -520,7 +552,11 @@ std::shared_ptr<const PolySet> getGeometryAsPolySet(const std::shared_ptr<const 
     if (!N->isEmpty()) {
       if (auto ps = CGALUtils::createPolySetFromNefPolyhedron3(*N->p3)) {
         ps->setConvexity(N->getConvexity());
+#ifdef ENABLE_OCCT
+        return BRepUtils::carryExact(*N, std::shared_ptr<const PolySet>(std::move(ps)));
+#else
         return ps;
+#endif
       }
       LOG(message_group::Error, "Nef->PolySet failed.");
     }
@@ -528,7 +564,11 @@ std::shared_ptr<const PolySet> getGeometryAsPolySet(const std::shared_ptr<const 
   }
 #ifdef ENABLE_MANIFOLD
   if (auto mani = std::dynamic_pointer_cast<const ManifoldGeometry>(geom)) {
+#ifdef ENABLE_OCCT
+    return BRepUtils::carryExact(*mani, std::shared_ptr<const PolySet>(mani->toPolySet()));
+#else
     return mani->toPolySet();
+#endif
   }
 #endif
   return nullptr;

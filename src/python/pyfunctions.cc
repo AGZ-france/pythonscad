@@ -703,12 +703,21 @@ PyMethodDef PyOpenSCADFunctions[] = {
    "3D solid from points and faces.\n"
    "polyhedron(points=[...], faces=[...])\n"
    "polyhedron(points=[...], faces=[...], convexity=2)\n"
-   "polyhedron(points=[...], faces=[...], colors=[...])"},
+   "polyhedron(points=[...], faces=[...], colors=[...])\n"
+   "polyhedron(points=[...], faces=[...], nurbs={...})"},
+  {"nurbs_surface", (PyCFunction)python_nurbs_surface, METH_VARARGS | METH_KEYWORDS,
+   "Open NURBS surface patch, combine patches with concat().\n"
+   "nurbs_surface(ctrl=[[...]], weights=None, knots_u=None, knots_v=None, degree=3, segments=8)"},
+  {"nurbs_patches", (PyCFunction)python_nurbs_patches, METH_VARARGS | METH_KEYWORDS,
+   "NURBS patches of a polyhedron with nurbs=, as list of dicts for nurbs_surface(**p).\n"
+   "nurbs_patches(obj, level=2, segments=8)"},
 #ifdef ENABLE_LIBFIVE
   {"frep", (PyCFunction)python_frep, METH_VARARGS | METH_KEYWORDS,
    "Implicit surface (F-Rep) from an expression.\n"
    "frep(exp, min=[x, y, z], max=[x, y, z])\n"
-   "frep(exp, min=[x, y, z], max=[x, y, z], res=0.1)"},
+   "frep(exp, min=[x, y, z], max=[x, y, z], res=10)\n"
+   "res: resolution in cells per unit length (default 10),\n"
+   "     smallest cell size is 1/res"},
   {"ifrep", (PyCFunction)python_ifrep, METH_VARARGS | METH_KEYWORDS,
    "Convert a mesh back into an implicit surface.\n"
    "ifrep(obj)"},
@@ -920,11 +929,16 @@ PyMethodDef PyOpenSCADFunctions[] = {
    "Make a mesh watertight/manifold.\n"
    "repair(obj)\n"
    "repair(obj, color=\"red\")"},
+  {"check", (PyCFunction)python_check, METH_VARARGS | METH_KEYWORDS,
+   "Generic Design Rule Check (internal implementation).\n"
+   "Not meant to be called directly; use internal(), external(), slope(), overhang(), draft() instead."},
   {"fillet", (PyCFunction)python_fillet, METH_VARARGS | METH_KEYWORDS,
    "Round edges of a solid.\n"
    "fillet(obj, r=radius)\n"
-   "fillet(obj, r=radius, sel=[...])\n"
-   "fillet(obj, r=radius, fn=32, minang=5)"},
+   "fillet(obj, r=radius, sel=mask)\n"
+   "fillet(obj, r=radius, fn=32, minang=5)\n"
+   "selmode=\"edges\" (default): an edge is rounded when mask covers its midpoint.\n"
+   "selmode=\"corners\": an edge is rounded when mask covers both of its corners."},
 
   {"group", (PyCFunction)python_group, METH_VARARGS | METH_KEYWORDS,
    "Group object(s) without a boolean operation.\n"
@@ -1058,56 +1072,68 @@ PyMethodDef PyOpenSCADMethods[] = {
   OO_METHOD_ENTRY(helicoidal_extrude, "Helicoidal Object")
   OO_METHOD_ENTRY(translate, "Move Object") OO_METHOD_ENTRY(rotate, "Rotate Object") OO_METHOD_ENTRY(
     right, "Right Object") OO_METHOD_ENTRY(left, "Left Object") OO_METHOD_ENTRY(back, "Back Object")
-    OO_METHOD_ENTRY(front, "Front Object") OO_METHOD_ENTRY(up, "Up Object") OO_METHOD_ENTRY(
-      down, "Lower Object")
+    OO_METHOD_ENTRY(front, "Front Object") OO_METHOD_ENTRY(up, "Up Object")
+      OO_METHOD_ENTRY(down, "Lower Object")
 
-      OO_METHOD_ENTRY(union, "Union Object") OO_METHOD_ENTRY(difference, "Difference Object")
-        OO_METHOD_ENTRY(intersection, "Intersection Object")
+        OO_METHOD_ENTRY(union, "Union Object") OO_METHOD_ENTRY(difference, "Difference Object")
+          OO_METHOD_ENTRY(intersection, "Intersection Object")
 
-          OO_METHOD_ENTRY(rotx, "Rotx Object") OO_METHOD_ENTRY(roty, "Roty Object") OO_METHOD_ENTRY(
-            rotz, "Rotz Object")
+            OO_METHOD_ENTRY(rotx, "Rotx Object") OO_METHOD_ENTRY(roty, "Roty Object") OO_METHOD_ENTRY(
+              rotz, "Rotz Object")
 
-            OO_METHOD_ENTRY(scale, "Scale Object") OO_METHOD_ENTRY(mirror, "Mirror Object")
-              OO_METHOD_ENTRY(multmatrix, "Multmatrix Object") OO_METHOD_ENTRY(
-                divmatrix, "Divmatrix Object") OO_METHOD_ENTRY(offset, "Offset Object")
+              OO_METHOD_ENTRY(scale, "Scale Object") OO_METHOD_ENTRY(mirror, "Mirror Object")
+                OO_METHOD_ENTRY(multmatrix, "Multmatrix Object") OO_METHOD_ENTRY(
+                  divmatrix, "Divmatrix Object") OO_METHOD_ENTRY(offset, "Offset Object")
 #if defined(ENABLE_EXPERIMENTAL) && defined(ENABLE_CGAL)
-                OO_METHOD_ENTRY(roof, "Roof Object")
+                  OO_METHOD_ENTRY(roof, "Roof Object")
 #endif
-                  OO_METHOD_ENTRY(color, "Color Object") OO_METHOD_ENTRY(
-                    separate, "Split into separate Objects") OO_METHOD_ENTRY(export, "Export Object")
+                    OO_METHOD_ENTRY(color, "Color Object") OO_METHOD_ENTRY(
+                      separate, "Split into separate Objects") OO_METHOD_ENTRY(export, "Export Object")
 
-                    OO_METHOD_ENTRY(linear_extrude, "Linear_extrude Object")
-                      OO_METHOD_ENTRY(rotate_extrude, "Rotate_extrude Object") OO_METHOD_ENTRY(
-                        path_extrude, "Path_extrude Object") OO_METHOD_ENTRY(resize, "Resize Object")
+                      OO_METHOD_ENTRY(linear_extrude, "Linear_extrude Object")
+                        OO_METHOD_ENTRY(rotate_extrude, "Rotate_extrude Object") OO_METHOD_ENTRY(
+                          path_extrude, "Path_extrude Object") OO_METHOD_ENTRY(resize, "Resize Object")
 
-                        OO_METHOD_ENTRY(explode, "Explode a solid with a vector") OO_METHOD_ENTRY(
-                          mesh, "Mesh Object") OO_METHOD_ENTRY(inside, "check if given point is inside")
-                          OO_METHOD_ENTRY(bbox, "Evaluate Bound Box of object")
-                            OO_METHOD_ENTRY(faces, "Create Faces list")
-                              OO_METHOD_ENTRY(children, "Return Tupple from solid children")
-                                OO_METHOD_ENTRY(edges, "Create Edges list") OO_METHOD_ENTRY(
-                                  oversample, "Oversample Object") OO_METHOD_ENTRY(debug,
-                                                                                   "Debug Object Faces")
-                                  OO_METHOD_ENTRY(repair, "Make solid watertight") OO_METHOD_ENTRY(
-                                    fillet, "Fillet Object") OO_METHOD_ENTRY(align,
-                                                                             "Align Object to another")
+                          OO_METHOD_ENTRY(explode, "Explode a solid with a vector") OO_METHOD_ENTRY(
+                            mesh, "Mesh Object") OO_METHOD_ENTRY(nurbs_patches,
+                                                                 "NURBS patches of a nurbs polyhedron")
+                            OO_METHOD_ENTRY(inside, "check if given point is inside") OO_METHOD_ENTRY(
+                              bbox, "Evaluate Bound Box of object")
+                              OO_METHOD_ENTRY(faces, "Create Faces list") OO_METHOD_ENTRY(
+                                children,
+                                "Return Tupple from solid children") OO_METHOD_ENTRY(edges,
+                                                                                     "Create Edges list")
+                                OO_METHOD_ENTRY(oversample, "Oversample Object") OO_METHOD_ENTRY(
+                                  debug, "Debug Object Faces") OO_METHOD_ENTRY(repair,
+                                                                               "Make solid watertight")
+                                  OO_METHOD_ENTRY(internal, "Min wall thickness check") OO_METHOD_ENTRY(
+                                    external,
+                                    "Min spacing check") OO_METHOD_ENTRY(slope, "Face angle check")
+                                    OO_METHOD_ENTRY(overhang, "Overhang check") OO_METHOD_ENTRY(
+                                      draft, "Draft and undercut check")
+                                      OO_METHOD_ENTRY(select, "Spatial relationship filtering")
+                                        OO_METHOD_ENTRY(fillet, "Fillet Object") OO_METHOD_ENTRY(
+                                          align, "Align Object to another")
 
-                                    OO_METHOD_ENTRY(highlight, "Highlight Object")
-                                      OO_METHOD_ENTRY(background, "Background Object") OO_METHOD_ENTRY(
-                                        only, "Only Object") OO_METHOD_ENTRY(show, "Show Object")
-                                        OO_METHOD_ENTRY(projection, "Projection Object")
-                                          OO_METHOD_ENTRY(pull, "Pull Obejct apart") OO_METHOD_ENTRY(
-                                            wrap, "Wrap object around a cylinder or 2D outline")
-                                            OO_METHOD_ENTRY(render, "Render Object")
-                                              OO_METHOD_ENTRY(clone, "Clone Object") OO_METHOD_ENTRY(
-                                                hasattr, "Check if an attribute exists")
-                                                OO_METHOD_ENTRY(setattr, "Sets an attribute on a solid")
-                                                  OO_METHOD_ENTRY(getattr,
-                                                                  "Gets an attribute from a solid")
-                                                    OO_METHOD_ENTRY(_repr_mimebundle_,
-                                                                    "Jupyter display hook")
-                                                      OO_METHOD_ENTRY(dict, "return all dictionary"){
-                                                        NULL, NULL, 0, NULL}};
+                                          OO_METHOD_ENTRY(highlight, "Highlight Object") OO_METHOD_ENTRY(
+                                            background,
+                                            "Background Object") OO_METHOD_ENTRY(only, "Only Object")
+                                            OO_METHOD_ENTRY(show, "Show Object") OO_METHOD_ENTRY(
+                                              projection,
+                                              "Projection Object")
+                                              OO_METHOD_ENTRY(pull, "Pull Obejct apart") OO_METHOD_ENTRY(
+                                                wrap, "Wrap object around a cylinder or 2D outline")
+                                                OO_METHOD_ENTRY(render, "Render Object")
+                                                  OO_METHOD_ENTRY(clone, "Clone Object") OO_METHOD_ENTRY(
+                                                    hasattr, "Check if an attribute exists")
+                                                    OO_METHOD_ENTRY(setattr,
+                                                                    "Sets an attribute on a solid")
+                                                      OO_METHOD_ENTRY(getattr,
+                                                                      "Gets an attribute from a solid")
+                                                        OO_METHOD_ENTRY(_repr_mimebundle_,
+                                                                        "Jupyter display hook")
+                                                          OO_METHOD_ENTRY(dict, "return all dictionary"){
+                                                            NULL, NULL, 0, NULL}};
 
 PyNumberMethods PyOpenSCADNumbers = {
   python_nb_add,        // binaryfunc nb_add

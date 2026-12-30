@@ -58,6 +58,7 @@
 #endif
 
 #include "pyopenscad.h"
+#include "pymodulecleanup.h"
 #include "pydata.h"
 #include "python_runtime.h"
 #include "core/CsgOpNode.h"
@@ -70,6 +71,7 @@
 #include <Context.h>
 #include <Selection.h>
 #include "core/CurveDiscretizer.h"
+#include "core/customizer/ParameterOverrides.h"
 #include "core/enums.h"
 #include "core/node.h"
 #include "platform/PlatformUtils.h"
@@ -290,6 +292,7 @@ static void register_openscad_py_atexit(void)
 std::list<std::string> pythonInventory;
 AssignmentList customizer_parameters;
 AssignmentList customizer_parameters_finished;
+ParameterOverrides customizer_overrides;
 bool pythonDryRun = false;
 bool pythonPreview = false;
 PyObject *python_result_obj = nullptr;
@@ -416,6 +419,75 @@ void python_unlock(void)
   }
   lockDepth--;
 }
+// Builds a calltip for a function written in Python (e.g. internal(),
+// external() in libraries/python/pythonscad). Format matches the ml_doc
+// strings of the native functions: first docstring line, then the
+// signature without type annotations.
+static const char *pythonFunctionCalltipHelper =
+  "def _calltip(f):\n"
+  "    import inspect\n"
+  "    try:\n"
+  "        sig = inspect.signature(f)\n"
+  "        params = [p.replace(annotation=p.empty) for p in sig.parameters.values()]\n"
+  "        sig = sig.replace(parameters=params, return_annotation=sig.empty)\n"
+  "        tip = f.__name__ + str(sig)\n"
+  "    except (TypeError, ValueError):\n"
+  "        tip = f.__name__ + '(...)'\n"
+  "    doc = inspect.getdoc(f)\n"
+  "    if doc:\n"
+  "        tip = doc.split('\\n', 1)[0] + '\\n' + tip\n"
+  "    return tip\n";
+
+static bool python_function_calltip(const char *funcname, std::string& result)
+{
+  if (!pythonMainModule) return false;
+
+  PyGILState_STATE gstate = PyGILState_Ensure();
+  bool ok = false;
+
+  // Look in the user's namespace first (from pythonscad import *),
+  // then in the pythonscad module itself if it was imported.
+  PyObject *func = PyDict_GetItemString(PyModule_GetDict(pythonMainModule.get()), funcname);
+  Py_XINCREF(func);
+  if (func == nullptr) {
+    PyObject *modname = PyUnicode_FromString("pythonscad");
+    PyObject *mod = modname ? PyImport_GetModule(modname) : nullptr;
+    Py_XDECREF(modname);
+    if (mod != nullptr) {
+      func = PyObject_GetAttrString(mod, funcname);
+      Py_DECREF(mod);
+    }
+    PyErr_Clear();
+  }
+
+  if (func != nullptr && PyFunction_Check(func)) {
+    PyObject *globals = PyDict_New();
+    if (globals != nullptr) {
+      PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins());
+      PyObject *code = Py_CompileString(pythonFunctionCalltipHelper, "<calltip>", Py_file_input);
+      PyObject *ret = code ? PyEval_EvalCode(code, globals, globals) : nullptr;
+      PyObject *helper = ret ? PyDict_GetItemString(globals, "_calltip") : nullptr;
+      PyObject *tip = helper ? PyObject_CallFunctionObjArgs(helper, func, nullptr) : nullptr;
+      if (tip != nullptr && PyUnicode_Check(tip)) {
+        const char *str = PyUnicode_AsUTF8(tip);
+        if (str != nullptr) {
+          result = str;
+          ok = true;
+        }
+      }
+      Py_XDECREF(tip);
+      Py_XDECREF(ret);
+      Py_XDECREF(code);
+      Py_DECREF(globals);
+    }
+  }
+  Py_XDECREF(func);
+  PyErr_Clear();  // A calltip lookup must never leave an exception behind.
+
+  PyGILState_Release(gstate);
+  return ok;
+}
+
 const char *python_calltip(const char *funcname)
 {
   for (PyMethodDef *m = PyOpenSCADFunctions; m->ml_name != NULL; m++) {
@@ -423,6 +495,9 @@ const char *python_calltip(const char *funcname)
       return m->ml_doc;
     }
   }
+  // Not a native function: maybe one defined in Python (pythonscad library).
+  static std::string pythonTip;  // Only called from the GUI thread.
+  if (python_function_calltip(funcname, pythonTip)) return pythonTip.c_str();
   return nullptr;  // nothing found
 }
 /*
@@ -669,10 +744,14 @@ CurveDiscretizer CreateCurveDiscretizer(PyObject *kwargs)
   return CurveDiscretizer([kwargs, mainModule](const char *key) -> std::optional<double> {
     double result;
     if (kwargs != nullptr && PyDict_Check(kwargs)) {  // kwargs can be nullptr
-      if (PyObject *value = PyDict_GetItemString(kwargs, key); value != nullptr) {
+      if (PyObject *borrowed = PyDict_GetItemString(kwargs, key); borrowed != nullptr) {
+        // The dict may hold the only reference: own one before deleting the entry,
+        // otherwise the value is freed before it is read.
+        Py_INCREF(borrowed);
+        PyObjectUniquePtr value(borrowed, &PyObjectDeleter);
         // PyArg_ParseTupleAndKeywords does not allow unspecified keyword args.
         PyDict_DelItemString(kwargs, key);
-        if (!(python_numberval(value, &result, nullptr, 0)))
+        if (!(python_numberval(value.get(), &result, nullptr, 0)))
           return result;  // value can be Integer, Number, ...
       }
     }
@@ -729,7 +808,18 @@ static int PyOpenSCADInit(PyOpenSCADObject *self, PyObject *args, PyObject *kwds
   (void)kwds;
   return 0;
 }
-Outline2d python_getprofile(void *v_cbfunc, int fn, double arg)
+// Python callbacks (twist=, profile functions, ...) are invoked from the
+// geometry/CSG worker threads. Since #1024 python_lock() in those threads is a
+// no-op (lockDepth is thread_local), so these callbacks must acquire the GIL
+// themselves. PyGILState_Ensure() is cheap and reentrant if the GIL is held.
+static void python_report_callback_error(const char *what)
+{
+  std::string errorstr;
+  python_catch_error(errorstr);  // fetches and clears the pending exception
+  LOG(message_group::Error, "Python %1$s callback failed: %2$s", what, errorstr);
+}
+
+static Outline2d python_getprofile_locked(void *v_cbfunc, int fn, double arg)
 {
   PyObject *cbfunc = reinterpret_cast<PyObject *>(v_cbfunc);
   Outline2d result;
@@ -738,6 +828,7 @@ Outline2d python_getprofile(void *v_cbfunc, int fn, double arg)
   PyObject *polygon = PyObject_CallObject(cbfunc, args);
   Py_XDECREF(args);
   if (polygon == nullptr) {  // TODO fix
+    PyErr_Clear();           // 1-arg call failed: retry as polar r(arg, angle)
     for (unsigned int i = 0; i < (unsigned int)fn; i++) {
       double ang = 360.0 * (i / (double)fn);
       PyObject *args1 = PyTuple_Pack(2, PyFloat_FromDouble(arg), PyFloat_FromDouble(ang));
@@ -779,14 +870,33 @@ Outline2d python_getprofile(void *v_cbfunc, int fn, double arg)
   return result;
 }
 
+Outline2d python_getprofile(void *v_cbfunc, int fn, double arg)
+{
+  if (pythonInitDict == nullptr) initPython(PlatformUtils::applicationPath(), "", nullptr);
+  PyGILState_STATE gstate = PyGILState_Ensure();
+  Outline2d result = python_getprofile_locked(v_cbfunc, fn, arg);
+  if (PyErr_Occurred()) python_report_callback_error("profile");
+  PyGILState_Release(gstate);
+  return result;
+}
+
 double python_doublefunc(void *v_cbfunc, double arg)
 {
   PyObject *cbfunc = reinterpret_cast<PyObject *>(v_cbfunc);
+  PyGILState_STATE gstate = PyGILState_Ensure();
   double result = 0;
-  PyObject *args = PyTuple_Pack(1, PyFloat_FromDouble(arg));
-  PyObject *funcresult = PyObject_CallObject(cbfunc, args);
-  Py_XDECREF(args);
-  if (funcresult) result = PyFloat_AsDouble(funcresult);
+  PyObject *funcresult = PyObject_CallFunction(cbfunc, "d", arg);
+  if (funcresult == nullptr) {
+    python_report_callback_error("twist");
+  } else {
+    result = PyFloat_AsDouble(funcresult);
+    if (result == -1.0 && PyErr_Occurred()) {
+      python_report_callback_error("twist (must return a single number)");
+      result = 0;
+    }
+    Py_DECREF(funcresult);
+  }
+  PyGILState_Release(gstate);
   return result;
 }
 
@@ -1167,52 +1277,10 @@ void initPython(const std::string& binDir, const std::string& scriptpath, const 
             continue;
           }
           modulesMap = mm;
-          PyObject *modKeyList = PyDict_Keys(mm);
-          if (modKeyList == nullptr) {
-            continue;
-          }
-          const Py_ssize_t nMod = PyList_GET_SIZE(modKeyList);
-          for (Py_ssize_t k = 0; k < nMod; ++k) {
-            PyObject *k2 = PyList_GET_ITEM(modKeyList, k);
-            if (!PyUnicode_Check(k2)) {
-              continue;
-            }
-            std::string k2StrStr;
-            if (!python_pyobject_to_utf8(k2, k2StrStr, "initPython() sys.modules key")) {
-              PyErr_Clear();
-              continue;
-            }
-            const char *k2Str = k2StrStr.c_str();
-            PyObject *value2 = PyDict_GetItem(mm, k2);
-            if (value2 == nullptr || !PyModule_Check(value2)) {
-              continue;
-            }
-            PyObject *modrepr = PyObject_Repr(value2);
-            if (modrepr == nullptr) {
-              /* Same exception-hygiene treatment as the catcher /
-               * catch_error sites: PyObject_Repr() leaves a
-               * TypeError / MemoryError / etc. set on failure;
-               * clear it so we do not poison the next iteration's
-               * C-API calls. */
-              PyErr_Clear();
-              continue;
-            }
-            PyObjectUniquePtr modreprOwned(modrepr, &PyObjectDeleter);
-            std::string modReprStr;
-            if (!python_pyobject_to_utf8(modrepr, modReprStr, "initPython() repr(module)")) {
-              PyErr_Clear();
-              continue;
-            }
-            const char *modreprstr = modReprStr.c_str();
-            if (strstr(modreprstr, "(frozen)") != nullptr) continue;
-            if (strstr(modreprstr, "(built-in)") != nullptr) continue;
-            if (strstr(modreprstr, "/encodings/") != nullptr) continue;
-            if (strstr(modreprstr, "_frozen_") != nullptr) continue;
-            if (strstr(modreprstr, "site-packages") != nullptr) continue;
-            if (strstr(modreprstr, "usr/lib") != nullptr) continue;
-            moduleKeysToDelete.emplace_back(k2Str);
-          }
-          Py_DECREF(modKeyList);
+          // Judge whole top-level packages (stdlib, extensions, site-packages
+          // are kept; user code is dropped). See pymodulecleanup.h for why
+          // per-entry decisions broke `importlib.machinery` on Windows.
+          moduleKeysToDelete = python_collect_stale_modules(mm, {"openscad", "pythonscad"});
         }
         Py_DECREF(sysKeyList);
       }
@@ -1238,31 +1306,11 @@ void initPython(const std::string& binDir, const std::string& scriptpath, const 
         safe_del(maindict, s.c_str());
       }
       if (modulesMap != nullptr) {
-        // Defensive cleanup of the PythonSCAD module hierarchy:
-        //
-        //   _openscad  -> registered via PyImport_AppendInittab, repr contains
-        //                 "(built-in)" and is therefore filtered out above.
-        //                 We *intentionally* keep it cached because the C
-        //                 module is a singleton (its types, methods and
-        //                 internal state must not be torn down between scripts).
-        //
-        //   openscad   -> file-based pure-Python overlay
-        //                 (libraries/python/openscad/__init__.py). The filter
-        //                 above already enqueues it for deletion if it was
-        //                 imported, but we list it explicitly so the behaviour
-        //                 survives unrelated changes to the filter.  If the
-        //                 user script never imported it, safe_del's
-        //                 `PyMapping_HasKeyString` probe simply returns 0
-        //                 and the delete is skipped.
-        //
-        //   pythonscad -> file-based pure-Python overlay; same rationale.
-        const char *overlay_modules[] = {"openscad", "pythonscad"};
-        for (const char *mod_name : overlay_modules) {
-          if (std::find(moduleKeysToDelete.begin(), moduleKeysToDelete.end(), mod_name) ==
-              moduleKeysToDelete.end()) {
-            moduleKeysToDelete.emplace_back(mod_name);
-          }
-        }
+        // `_openscad` is registered via PyImport_AppendInittab ("(built-in)")
+        // and intentionally stays cached: the C module is a singleton. The
+        // pure-Python overlays `openscad` and `pythonscad` (and all their
+        // submodules) are always dropped via the forceDrop list above, even
+        // when installed into a site-packages directory.
         for (const auto& s : moduleKeysToDelete) {
           safe_del(modulesMap, s.c_str());
         }
@@ -1914,6 +1962,21 @@ stderr_bak = None\n\
   return error;
 }
 
+bool python_set_parameters(const std::string& json)
+{
+  if (!customizer_overrides.setValues(json)) return false;
+  customizer_parameters.clear();
+  return true;
+}
+
+std::string python_get_parameters()
+{
+  nlohmann::json output;
+  output["parameters"] = describeParameters(customizer_parameters, customizer_overrides);
+  // Never throw on text that is not valid UTF-8.
+  return output.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
@@ -1937,6 +2000,20 @@ const char *EmsEvaluatePython(const char *code, bool dry_run)
 {
   static std::string result;
   result = evaluatePython(code ? std::string(code) : std::string(), dry_run);
+  return result.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
+bool EmsSetParameters(const char *json)
+{
+  return json != nullptr && python_set_parameters(json);
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *EmsGetParameters(void)
+{
+  static std::string result;
+  result = python_get_parameters();
   return result.c_str();
 }
 }

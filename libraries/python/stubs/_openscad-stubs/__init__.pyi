@@ -64,6 +64,15 @@ class PyOpenSCAD:
     """4x4 transformation matrix representing the object's origin.
     Initialized as identity matrix."""
 
+    size: Optional[Union[Vector2, Vector3]]
+    """Bounding-box extents: ``[x, y, z]`` for 3D, ``[x, y]`` for 2D.
+    Returned as a vector supporting arithmetic (e.g. ``obj.size * 2``)."""
+
+    position: Optional[Union[Vector2, Vector3]]
+    """Minimum corner of the bounding box: ``[x, y, z]`` for 3D, ``[x, y]``
+    for 2D. Returned as a vector supporting arithmetic
+    (e.g. ``obj.translate(obj.position * -1)``)."""
+
     def __iter__(self) -> ChildIterator: ...
     def __len__(self) -> int: ...
 
@@ -245,7 +254,7 @@ class PyOpenSCAD:
         ...
 
     def output(self) -> None:
-        """sme as show"""
+        """Deprecated alias for :meth:`show`. Prefer ``obj.show()``."""
         ...
 
     def show(self) -> None:
@@ -255,7 +264,7 @@ class PyOpenSCAD:
     def export(self, file: str) -> None:
         """Export the result to a file
         file: output file name, format is automatically detected from suffix
-        when obj is a dictionary, it allows 3mf export to export several paths
+        to write several objects to one file see the export() function
         """
         ...
 
@@ -388,6 +397,22 @@ class PyOpenSCAD:
         """
         ...
 
+    def nurbs_patches(self, level: int = 0, segments: int = 8) -> list[dict[str, Any]]:
+        """NURBS patches of a polyhedron created with ``nurbs=``.
+
+        Every patch is a dict usable as ``nurbs_surface(**patch)`` with the keys
+        ``face`` (cage face index), ``degree``, ``ctrl``, ``weights``,
+        ``knots_u``, ``knots_v``, ``exact`` and ``segments``. Patches with
+        ``exact=True`` are exact pieces of the limit surface. Moving only inner
+        control points, or moving all points with one function of their
+        position, keeps the patches watertight for ``concat()``.
+
+        Args:
+            level: Subdivision steps before extraction (>= 1), 0 = nurbs level or 2.
+            segments: Tessellation steps per patch edge used by nurbs_surface().
+        """
+        ...
+
     @overload
     def mesh(
         self, triangulate: Optional[bool] = None, *, color: Literal[False] = False
@@ -438,8 +463,19 @@ class PyOpenSCAD:
         sel: Optional[PyOpenSCADs] = None,
         fn: Optional[float] = None,
         minang: float = 30,
+        selmode: Literal["edges", "corners"] = "edges",
     ) -> Self:
-        """Round edges of a solid."""
+        """Round edges of a solid.
+
+        Args:
+            r: Fillet radius.
+            sel: Optional mask solid selecting the edges to round.
+            fn: Number of segments of the fillet arc.
+            minang: Edges with a smaller kink angle (degrees) are not rounded.
+            selmode: "edges" (default): an edge is rounded when sel covers its
+                midpoint. "corners": an edge is rounded when sel covers both
+                of its corners.
+        """
         ...
 
     def align(
@@ -503,6 +539,91 @@ class PyOpenSCAD:
 
     def separate(self) -> list["PyOpenSCAD"]:
         """Split a compound object into connected parts."""
+        ...
+
+    @overload
+    def internal(
+        self,
+        d: float,
+        angle: float = 120,
+        alpha: float = 90,
+        occlusion: bool = True,
+        grow: Optional[float] = None,
+        report: Literal[False] = False,
+    ) -> Self: ...
+    @overload
+    def internal(
+        self, d: float, angle: float = 120, alpha: float = 90, occlusion: bool = True, grow: Optional[float] = None, *, report: Literal[True]
+    ) -> dict[str, Any]: ...
+    def internal(self, d: float, angle: float = 120, alpha: float = 90, occlusion: bool = True,
+                 grow: Optional[float] = None, report: bool = False) -> Union[Self, dict[str, Any]]:
+        """Minimum wall thickness check, see :func:`internal`."""
+        ...
+
+    @overload
+    def external(
+        self,
+        d: float,
+        other: Optional["PyOpenSCAD"] = None,
+        angle: float = 120,
+        alpha: float = 90,
+        occlusion: bool = True,
+        grow: Optional[float] = None,
+        report: Literal[False] = False,
+    ) -> Self: ...
+    @overload
+    def external(
+        self,
+        d: float,
+        other: Optional["PyOpenSCAD"] = None,
+        angle: float = 120,
+        alpha: float = 90,
+        occlusion: bool = True,
+        grow: Optional[float] = None,
+        *,
+        report: Literal[True],
+    ) -> dict[str, Any]: ...
+    def external(self, d: float, other: Optional["PyOpenSCAD"] = None, angle: float = 120, alpha: float = 90,
+                 occlusion: bool = True, grow: Optional[float] = None, report: bool = False) -> Union[Self, dict[str, Any]]:
+        """Minimum spacing check, see :func:`external`."""
+        ...
+
+    def slope(
+        self,
+        dir: Vector3 = [0, 0, 1],
+        min: Optional[float] = None,
+        max: Optional[float] = None,
+        undercut: bool = False,
+        grow: Optional[float] = None,
+        report: bool = False,
+    ) -> Union[Self, dict[str, Any]]:
+        """Face angle check against a direction, see :func:`slope`."""
+        ...
+
+    def overhang(
+        self, angle: float = 45, dir: Vector3 = [0, 0, 1], grow: Optional[float] = None, report: bool = False
+    ) -> Union[Self, dict[str, Any]]:
+        """Overhang check for 3D printing, see :func:`overhang`."""
+        ...
+
+    def draft(
+        self,
+        angle: float = 2,
+        dir: Vector3 = [0, 0, 1],
+        parting: Optional[float] = None,
+        undercut: bool = True,
+        grow: Optional[float] = None,
+        report: bool = False,
+    ) -> Union[Self, dict[str, Any]]:
+        """Draft angle and undercut check, see :func:`draft`."""
+        ...
+
+    @overload
+    def select(self, other: "PyOpenSCAD", relation: str = "inside", report: Literal[False] = False) -> Self: ...
+    @overload
+    def select(self, other: "PyOpenSCAD", relation: str = "inside", *, report: Literal[True]) -> dict[str, Any]: ...
+    def select(self, other: "PyOpenSCAD", relation: str = "inside", report: bool = False) -> Union[Self, dict[str, Any]]:
+        """Select the parts of this object by their position relative to ``other``, see :func:`select`."""
         ...
 
     def wrap(
@@ -846,8 +967,9 @@ def cylinder(
     ...
 
 def sphere(
-    r: Optional[float] = None,
+    r: Optional[Union[float, Callable[[Vector3], float]]] = None,
     d: Optional[float] = None,
+    style: Optional[str] = None,
     fn: Optional[float] = None,
     fa: Optional[float] = None,
     fs: Optional[float] = None,
@@ -855,8 +977,13 @@ def sphere(
     """Create a sphere primitive.
 
     Args:
-        r: Radius of the sphere. Must be positive. Cannot be used with d.
+        r: Radius of the sphere, or a Python function ``f(v) -> radius`` that
+            receives a unit direction vector. Must be positive when numeric.
+            Cannot be used with d.
         d: Diameter of the sphere. Must be positive. Cannot be used with r.
+        style: Tessellation style, ``"orig"`` (default, rings of latitude) or
+            ``"octa"`` (subdivided octahedron with vertices on the poles and
+            equators matching ``cylinder()``).
         fn: Number of fragments for sphere approximation.
         fa: Minimum angle for each fragment.
         fs: Minimum size for each fragment.
@@ -872,6 +999,10 @@ def polyhedron(
     convexity: int = 2,
     triangles: Optional[list[list[int]]] = None,
     colors: Optional[Sequence[Sequence[float]] | "npt.NDArray[np.float64]"] = None,
+    nurbs: Optional[dict[str, Any]] = None,
+    fn: Optional[float] = None,
+    fa: Optional[float] = None,
+    fs: Optional[float] = None,
 ) -> PyOpenSCAD:
     """Create a polyhedron primitive.
 
@@ -883,6 +1014,20 @@ def polyhedron(
                into the points list.
         convexity: Convexity parameter for rendering optimization. Defaults to 2.
         triangles: Optional backwards compatibility parameter for triangular faces.
+        nurbs: Optional dict that turns the polyhedron into the control cage of
+               a smooth NURBS / subdivision surface. Only non-default entries
+               are needed, all keyed by the fixed vertex indices:
+
+               - ``"default_crease"``: ``"smooth"`` (default), ``"sharp"`` or a
+                 number > 0 (semi-sharp, larger is tighter)
+               - ``"crease"``: ``{(i, j): sharpness}`` per edge
+               - ``"corner"``: list of vertices that stay sharp corners
+               - ``"weight"``: ``{i: w}`` rational weight per vertex (default 1)
+               - ``"level"``: mesh subdivision depth 1..6, 0 = from fn/fa/fs
+               - ``"degree"``: only 3 is supported
+               - ``"exact"``: if True, raise an error when the limit surface
+                 cannot be represented exactly as NURBS
+        fn, fa, fs: Resolution used for the automatic ``level`` of ``nurbs``.
 
     Returns:
         A 3D geometric object.
@@ -1296,7 +1441,7 @@ def render(obj: PyOpenSCADs, convexity: int = 2) -> PyOpenSCAD:
     ...
 
 def output(obj: PyOpenSCAD) -> None:
-    """same as show"""
+    """Deprecated alias for :func:`show`. Prefer ``show(obj)``."""
     ...
 def resize(
     obj: PyOpenSCADs,
@@ -1369,11 +1514,49 @@ def export(obj: PyOpenSCAD, file: str) -> None:
     ...
 
 @overload
+def export(obj: Union[list[PyOpenSCAD], list[PyOpenSCADs]], file: str) -> None:
+    """Export the result to a file
+    file:  output file name, format is automatically detected from suffix
+    when obj is a list, pdf, ps and svg export write one page per entry,
+    all other formats write the union of the objects
+    """
+    ...
+
+@overload
 def export(obj: Mapping[str, PyOpenSCADs], file: str) -> None:
     """Export the result to a file
     file:  output file name, format is automatically detected from suffix
     when obj is a dictionary, it allows 3mf export to export several paths
     """
+    ...
+
+def nurbs_surface(
+    ctrl: Sequence[Sequence[Vector3]],
+    weights: Optional[Sequence[Sequence[float]]] = None,
+    knots_u: Optional[Sequence[float]] = None,
+    knots_v: Optional[Sequence[float]] = None,
+    degree: Union[int, tuple[int, int]] = 3,
+    segments: Union[int, tuple[int, int]] = 8,
+    face: Optional[int] = None,
+    exact: Optional[bool] = None,
+) -> PyOpenSCAD:
+    """Open NURBS surface patch. Combine patches with ``concat()``.
+
+    Args:
+        ctrl: Control net, ``ctrl[i][j]`` with i along u and j along v.
+        weights: Rational weights, same shape as ctrl (default all 1).
+        knots_u: Knot vector in u, ``len(ctrl) + degree_u + 1`` values
+                 (default clamped uniform).
+        knots_v: Knot vector in v (default clamped uniform).
+        degree: Degree, or ``(degree_u, degree_v)``.
+        segments: Tessellation steps per knot span, or a pair. Neighbouring
+                  patches need the same value to weld in ``concat()``.
+        face, exact: Ignored, accepted so that ``nurbs_surface(**patch)`` works.
+    """
+    ...
+
+def nurbs_patches(obj: PyOpenSCADs, level: int = 0, segments: int = 8) -> list[dict[str, Any]]:
+    """NURBS patches of a polyhedron created with ``nurbs=``, see ``nurbs_patches`` method."""
     ...
 
 @overload
@@ -1433,8 +1616,19 @@ def fillet(
     sel: Optional[PyOpenSCADs] = None,
     fn: Optional[float] = None,
     minang: float = 30,
+    selmode: Literal["edges", "corners"] = "edges",
 ) -> PyOpenSCAD:
-    """Round edges of a solid."""
+    """Round edges of a solid.
+
+    Args:
+        r: Fillet radius.
+        sel: Optional mask solid selecting the edges to round.
+        fn: Number of segments of the fillet arc.
+        minang: Edges with a smaller kink angle (degrees) are not rounded.
+        selmode: "edges" (default): an edge is rounded when sel covers its
+            midpoint. "corners": an edge is rounded when sel covers both
+            of its corners.
+    """
     ...
 
 def group(obj: PyOpenSCAD) -> PyOpenSCAD:
@@ -1574,7 +1768,9 @@ def osuse(file: str) -> PyOpenSCAD:
     """Import an OpenSCAD library, exposing its modules and functions.
 
     Args:
-        file: Path to the OpenSCAD (.scad) file to import.
+        file: Path to the OpenSCAD (.scad) file to import. Relative paths are
+            resolved against the script directory first, then against the
+            configured OpenSCAD library path.
 
     Returns:
         An object with the library's modules and functions as attributes.
@@ -1588,6 +1784,17 @@ def osuse(file: str) -> PyOpenSCAD:
         >>> # Call a function to compute a value
         >>> width = lib.get_width()
         >>> area = lib.calculate_area(width=5, height=10)
+    """
+    ...
+
+def nimport(url: str) -> None:
+    """Deprecated. Download a remote ``.py`` file and star-import it.
+
+    Prefer publishing and installing a normal Python package instead.
+    See the Libraries documentation for the supported workflow.
+
+    Args:
+        url: HTTP(S) URL of a single ``.py`` file.
     """
     ...
 
@@ -1858,6 +2065,27 @@ def repair(obj: PyOpenSCADs, color: Optional[Color] = None) -> PyOpenSCAD:
 
     Returns:
         The repaired object.
+    """
+    ...
+
+def check(
+    obj: PyOpenSCADs,
+    type_str: str,
+    distance: float = 0,
+    min_deg: float = -90,
+    max_deg: float = 90,
+    angle_param: float = 120,
+    alpha: float = 90,
+    occlusion: int = 1,
+    check_options: Optional[dict[str, Any]] = None,
+    other: Optional[PyOpenSCADs] = None,
+    grow: Optional[float] = None,
+    report: bool = False,
+) -> Union[PyOpenSCAD, dict[str, Any]]:
+    """Generic Design Rule Check (internal C implementation).
+
+    Not meant to be called directly; use internal(), external(), slope(),
+    overhang(), draft() from the pythonscad module instead.
     """
     ...
 

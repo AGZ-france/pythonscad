@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <memory>
 #include <ostream>
+#include <sstream>
 #include <string>
 #include <algorithm>
 
@@ -185,7 +186,7 @@ bool handle_triangle_color(PLib3MFPropertyHandler *propertyhandler, const std::u
       }
     }
   } else if (ctx.usecolors) {
-    const auto& col = ps->colors[color_index];
+    const auto col = ps->colors[color_index].resolved(ctx.defaultColor, ctx.info.defaultCutoutColor());
     if (lib3mf_propertyhandler_setsinglecolorfloatrgba(propertyhandler, triangle_index, col.r(), col.g(),
                                                        col.b(), col.a()) != LIB3MF_OK) {
       export_3mf_error("Can't set triangle color.", ctx.model);
@@ -250,10 +251,8 @@ bool append_polyset(const std::shared_ptr<const PolySet>& ps, const Export3mfPar
       const auto colname = size == 0 ? "Default" : "Color " + std::to_string(size);
 
       DWORD id = 0;
-      uint8_t r = 0, g = 0, b = 0, a = 0;
-      if (!col.getRgba(r, g, b, a)) {
-        LOG(message_group::Warning, "Invalid color in 3MF export");
-      }
+      uint8_t r, g, b, a;
+      col.getRgba(r, g, b, a);
       lib3mf_basematerial_addmaterialutf8(ctx.basematerial, colname.c_str(), r, g, b, &id);
       ctx.materialColors.insert(std::pair{col, id});
       return id;
@@ -321,7 +320,8 @@ bool append_polyset(const std::shared_ptr<const PolySet>& ps, const Export3mfPar
     // material table maintained in the export context.
     materialMap.reserve(sorted_ps->colors.size());
     for (const auto& color : sorted_ps->colors) {
-      materialMap.push_back(materialFunc(ctx, color));
+      materialMap.push_back(
+        materialFunc(ctx, color.resolved(ctx.defaultColor, ctx.info.defaultCutoutColor())));
     }
   }
 
@@ -352,9 +352,7 @@ bool append_polyset(const std::shared_ptr<const PolySet>& ps, const Export3mfPar
                                                   ctx.defaultColorId);
   } else if (ctx.usecolors) {
     uint8_t r, g, b, a;
-    if (!ctx.defaultColor.getRgba(r, g, b, a)) {
-      LOG(message_group::Warning, "Invalid color in 3MF export");
-    }
+    ctx.defaultColor.getRgba(r, g, b, a);
     lib3mf_defaultpropertyhandler_setcolorrgba(defaultpropertyhandler, r, g, b, a);
   }
 
@@ -417,11 +415,9 @@ bool append_3mf(const std::shared_ptr<const Geometry>& geom, const Export3mfPart
 #endif
   } else if (const auto ps = std::dynamic_pointer_cast<const PolySet>(geom)) {
     return append_polyset(PolySetUtils::tessellate_faces(*ps), info, ctx);
-  } else if (std::dynamic_pointer_cast<const Polygon2d>(geom)) {
-    LOG(message_group::Export_Error, "Unsupported file format");
-    return false;
-
-  } else {
+  } else if (std::dynamic_pointer_cast<const Polygon2d>(geom)) {  // NOLINT(bugprone-branch-clone)
+    assert(false && "Unsupported file format");
+  } else {  // NOLINT(bugprone-branch-clone)
     assert(false && "Not implemented");
   }
 
@@ -535,9 +531,6 @@ void export_3mf(const std::vector<struct Export3mfPartInfo>& infos, std::ostream
       if (ctx.model) lib3mf_release(model);
       return;
     }
-    //  if (!append_3mf(geom, ctx)) {
-    //    if (ctx.model) lib3mf_release(model);
-    //    return;
   }
 
   PLib3MFModelWriter *writer;
@@ -546,12 +539,19 @@ void export_3mf(const std::vector<struct Export3mfPartInfo>& infos, std::ostream
     return;
   }
 
+  // Let lib3mf write to memory, then copy the result to the output. Write errors on the output are
+  // then reported by the caller from the stream state. If a callback reported an error instead,
+  // lib3mf 1.x would throw, and its package writer's destructor would throw again while finishing
+  // the archive, which terminates the program. (lib3mf_writer_writetobuffer() would avoid the
+  // callbacks, but needs lib3mf_writer_getstreamsize(), which writes the whole model once more.)
+  std::stringstream buffer;
   result = lib3mf_writer_writetocallback(writer, (void *)lib3mf_write_callback,
-                                         (void *)lib3mf_seek_callback_my, &output);
-  output.flush();
+                                         (void *)lib3mf_seek_callback_my, &buffer);
   lib3mf_release(writer);
   lib3mf_release(model);
   if (result != LIB3MF_OK) {
     LOG(message_group::Export_Error, "Error writing 3MF model.");
+    return;
   }
+  output << buffer.rdbuf();
 }

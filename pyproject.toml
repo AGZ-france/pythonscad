@@ -54,10 +54,10 @@ bundle = ["ipython>=9,<10; python_version>='3.11'"]
 # Pinned tooling for PyPI wheel builds (CI + local cibuildwheel runs).
 build = [
     "build==1.6.1; python_version>='3.11'",
-    "cibuildwheel==4.3.5; python_version>='3.11'",
+    "cibuildwheel==4.4.0; python_version>='3.11'",
     "auditwheel==6.8.2; python_version>='3.11'",
     "delocate==0.13.0; python_version>='3.11'",
-    "delvewheel==1.13.2; python_version>='3.11'",
+    "delvewheel==1.13.4; python_version>='3.11'",
 ]
 # MkDocs site build (deploy-website workflow).
 docs = [
@@ -97,6 +97,9 @@ repair-wheel-command = "DYLD_LIBRARY_PATH=\"$(brew --prefix)/lib\" delocate-whee
 
 [tool.cibuildwheel.windows]
 # x64-windows-release is a vcpkg community triplet in the pinned vcpkg baseline.
-environment = { VCPKG_DEFAULT_TRIPLET = "x64-windows-release", PYTHONSCAD_BUILD_PARALLEL = "6" }
+# PYTHONSCAD_BUILD_PARALLEL is intentionally omitted: the custom parallel
+# compile path uses Unix _compile hooks that are no-ops on MSVC. Windows
+# parallelism comes from the /MP flag in setup.py instead.
+environment = { VCPKG_DEFAULT_TRIPLET = "x64-windows-release" }
 before-all = "pwsh scripts/cibuildwheel/install-deps-windows.ps1"
 repair-wheel-command = "pwsh scripts/cibuildwheel/repair-wheel-windows.ps1 -Wheel {wheel} -DestDir {dest_dir}"

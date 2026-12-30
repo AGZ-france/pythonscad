@@ -77,6 +77,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStringList>
+#include <QRegularExpression>
 #include <QTemporaryFile>
 #include <QTextEdit>
 #include <QTextStream>
@@ -575,7 +576,7 @@ void add_menuitem_trampoline(const char *menuname, const char *itemname, const c
 
 std::string MainWindow::loadInitFile(void)
 {
-  std::string path = lookup_file(".pythonscadrc", PlatformUtils::pythonUserConfigPath(), "");
+  std::string path = lookup_file(".pythonscadrc", PlatformUtils::pythonUserConfigPath());
   if (path.size() == 0) return "";
   std::ifstream fh(path);
 
@@ -1056,6 +1057,10 @@ MainWindow::~MainWindow()
   // Mark that we're being destroyed so eventFilter won't access freed members
   isBeingDestroyed = true;
 
+  // Unregister first: timers (session autosave) iterate WindowManager and would
+  // otherwise dereference this window after it has been freed (WA_DeleteOnClose).
+  if (scadApp) scadApp->windowManager.remove(this);
+
   delete this->geometryWorker;
 }
 
@@ -1390,14 +1395,18 @@ void MainWindow::instantiateRoot()
 {
   // Go on and instantiate root_node, then call the continuation slot
 
-  // Invalidate renderers before we kill the CSG tree.
+  // Invalidate renderers before we kill the CSG tree. Renderers own vertex
+  // buffers and delete them from their destructors, so drop them with our own
+  // GL context current.
   // While dragging, keep showing the old image until the new one is ready
   // (the view holds a shared_ptr, so the old renderer stays valid) -> no flicker.
-  if (!dragKeepView) this->qglview->setRenderer(nullptr);
+  this->qglview->withCurrentContext([this]() {
+    if (!dragKeepView) this->qglview->setRenderer(nullptr);
 #ifdef ENABLE_OPENCSG
-  this->previewRenderer = nullptr;
+    this->previewRenderer = nullptr;
 #endif
-  this->thrownTogetherRenderer = nullptr;
+    this->thrownTogetherRenderer = nullptr;
+  });
 
   // Remove previous CSG tree
   this->absoluteRootNode.reset();
@@ -1421,7 +1430,8 @@ void MainWindow::instantiateRoot()
 
     AbstractNode::resetIndexCounter();
 
-    EvaluationSession session{doc.parent_path().string()};
+    auto p = doc.empty() ? fs::path{} : doc.parent_path();
+    EvaluationSession session{p.string()};
     ContextHandle<BuiltinContext> builtin_context{Context::create<BuiltinContext>(&session)};
     setRenderVariables(builtin_context);
 
@@ -1685,7 +1695,7 @@ void MainWindow::quitApplication()
     TabManager::markSessionSavedForShutdown();
   } else {
     for (auto *win : scadApp->windowManager.getWindows()) {
-      if (!win->tabManager->shouldClose()) {
+      if (win->tabManager && !win->tabManager->shouldClose()) {
         return;
       }
     }
@@ -2573,6 +2583,11 @@ void MainWindow::parseTopLevelDocument(bool pythonDryRunFullScript)
     this->rootFile = newRoot;
     this->parsedFile = newRoot;
   }
+  // After a parse error, keep the last successful parse of the same file, so that a change to one of
+  // its include files (e.g. fixing the error) still triggers an automatic reload.
+  const bool keepLastParse = !this->rootFile && this->parsedFile &&
+                             this->parsedFile->getFullpath() == activeEditor->filepath.toStdString();
+  if (!keepLastParse) this->parsedFile = this->rootFile;
 }
 
 void MainWindow::checkAutoReload()
@@ -2883,9 +2898,13 @@ void MainWindow::cgalRender()
   }
 
   if (!dragKeepView) this->qglview->setRenderer(nullptr);
-  this->geomRenderer = nullptr;
+  this->qglview->withCurrentContext([this]() {
+    if (!dragKeepView) this->qglview->setRenderer(nullptr);
+    this->geomRenderer = nullptr;
+  });
   rootGeom.reset();
   geometrySourceEditor_ = nullptr;
+  rootGeomEditor = renderedEditor;
 
   LOG("Rendering Polygon Mesh using %1$s...",
       renderBackend3DToString(RenderSettings::inst()->backend3D).c_str());
@@ -3871,6 +3890,7 @@ bool MainWindow::canExport(unsigned int dim)
 void MainWindow::clearPendingAfterRender()
 {
   pendingAfterRender_ = PendingAfterRender::None;
+  pendingExportFormat_.reset();
   pendingAfterRenderEditor_ = nullptr;
   approvedGeometrySourceEditor_ = nullptr;
   approvedGeometryTargetEditor_ = nullptr;
@@ -3891,6 +3911,7 @@ void MainWindow::startRenderThenContinue()
 void MainWindow::runPendingAfterRender()
 {
   const auto pending = pendingAfterRender_;
+  const auto exportFormat = pendingExportFormat_;
   EditorInterface *const editor = pendingAfterRenderEditor_;
   clearPendingAfterRender();
 
@@ -3907,10 +3928,13 @@ void MainWindow::runPendingAfterRender()
   }
 
   switch (pending) {
-  case PendingAfterRender::Export:   actionExport(); break;
-  case PendingAfterRender::ExportAs: actionExportAs(); break;
-  case PendingAfterRender::Print3D:  on_designAction3DPrint_triggered(); break;
-  case PendingAfterRender::None:     break;
+  case PendingAfterRender::Export: actionExport(); break;
+  case PendingAfterRender::ExportAs:
+    if (exportFormat) actionExportFileFormat(static_cast<int>(*exportFormat));
+    else actionExportAs();
+    break;
+  case PendingAfterRender::Print3D: on_designAction3DPrint_triggered(); break;
+  case PendingAfterRender::None:    break;
   }
 }
 
@@ -3920,11 +3944,6 @@ struct ExportFormatChoice {
   FileFormat format;
   QString filter;  // Qt name-filter string
 };
-
-FileFormatInfo foldablePsInfo()
-{
-  return {FileFormat::PS, "ps", "ps", "Foldable PS"};
-}
 
 QString formatFilterLabel(const FileFormatInfo& info)
 {
@@ -3951,21 +3970,18 @@ std::vector<ExportFormatChoice> buildExportFormatChoices()
 {
   std::vector<ExportFormatChoice> choices;
   const std::vector<FileFormat> menuOrder = {
-    FileFormat::ASCII_STL, FileFormat::BINARY_STL, FileFormat::OBJ, FileFormat::POV, FileFormat::OFF,
-    FileFormat::WRL,
-#ifdef ENABLE_CGAL
-    FileFormat::PS,
-#endif
-    FileFormat::STEP,      FileFormat::GCODE,
+    FileFormat::ASCII_STL, FileFormat::BINARY_STL, FileFormat::OBJ,  FileFormat::POV,
+    FileFormat::OFF,       FileFormat::WRL,        FileFormat::STEP, FileFormat::GCODE,
 #ifdef ENABLE_LIB3MF
     FileFormat::_3MF,
 #endif
-    FileFormat::DXF,       FileFormat::SVG,        FileFormat::CSG, FileFormat::PDF, FileFormat::PNG,
+    FileFormat::DXF,       FileFormat::SVG,        FileFormat::PS,   FileFormat::CSG,
+    FileFormat::PDF,       FileFormat::PNG,
   };
 
   for (FileFormat format : menuOrder) {
-    FileFormatInfo info = (format == FileFormat::PS) ? foldablePsInfo() : fileformat::info(format);
-    if (format != FileFormat::PS && info.identifier.empty()) continue;
+    const FileFormatInfo& info = fileformat::info(format);
+    if (info.identifier.empty()) continue;
     choices.push_back({format, formatFilterLabel(info)});
   }
   return choices;
@@ -3989,13 +4005,6 @@ bool resolveExportFormatFromSuffix(const QString& suffix, FileFormat& format)
 {
   const QString s = suffix.toLower();
   if (s.isEmpty()) return false;
-#ifdef ENABLE_CGAL
-  // Foldable PS is not in the standard fileformat registry identifier map.
-  if (s == QStringLiteral("ps")) {
-    format = FileFormat::PS;
-    return true;
-  }
-#endif
   // Only accept identifiers that are actually offered in this build's Export UI.
   if (fileformat::fromIdentifier(s.toStdString(), format) && isGuiExportFormat(format)) return true;
 
@@ -4003,8 +4012,7 @@ bool resolveExportFormatFromSuffix(const QString& suffix, FileFormat& format)
   // Prefer ASCII STL when both STL variants share the suffix.
   for (const auto& choice : buildExportFormatChoices()) {
     if (choice.format == FileFormat::BINARY_STL) continue;
-    const FileFormatInfo info =
-      (choice.format == FileFormat::PS) ? foldablePsInfo() : fileformat::info(choice.format);
+    const FileFormatInfo& info = fileformat::info(choice.format);
     if (QString::fromStdString(info.suffix).toLower() == s) {
       format = choice.format;
       return true;
@@ -4051,14 +4059,7 @@ QString MainWindow::defaultExportSuffix() const
       format = FileFormat::ASCII_STL;
     }
   }
-  if (format == FileFormat::PS) return QStringLiteral("ps");
   return QString::fromStdString(fileformat::toSuffix(format));
-}
-
-FileFormatInfo MainWindow::fileFormatInfoFor(FileFormat format) const
-{
-  if (format == FileFormat::PS) return foldablePsInfo();
-  return fileformat::info(format);
 }
 
 void MainWindow::updateExportMenuText()
@@ -4105,8 +4106,13 @@ bool MainWindow::promptExportOptions(FileFormat format, ExportInfo& exportInfo)
     exportInfo.options3mf = dialog.getOptions();
     return true;
   }
+  case FileFormat::PS:
+    // Only 2D objects are drawn with these options, 3D objects are unfolded.
+    if (rootGeom && rootGeom->getDimension() != 2) return true;
+    [[fallthrough]];
   case FileFormat::SVG: {
     ExportSvgDialog dialog;
+    if (format == FileFormat::PS) dialog.setWindowTitle(_("Export PostScript Options"));
     if (dialog.exec() == QDialog::Rejected) return false;
     exportInfo.optionsSvg = std::make_shared<ExportSvgOptions>(dialog.getOptions());
     return true;
@@ -4171,9 +4177,7 @@ bool MainWindow::confirmExportFormat(FileFormat format)
     return true;
   }
 
-  unsigned int dim = 0;
-  if (fileformat::is3D(format) || format == FileFormat::PS) dim = 3;
-  else if (fileformat::is2D(format)) dim = 2;
+  const unsigned int dim = fileformat::requiredDimension(format);
 
   if (!rootGeom) {
     // Save-as already chose a mesh format — offer render, then reopen Export as…
@@ -4261,7 +4265,7 @@ bool MainWindow::performRememberedExport(bool checkPreconditions)
   const auto& remembered = *activeEditor->lastExport;
   if (checkPreconditions && !confirmExportFormat(remembered.format)) return false;
 
-  const FileFormatInfo info = fileFormatInfoFor(remembered.format);
+  const FileFormatInfo info = fileformat::info(remembered.format);
   ExportInfo exportInfo =
     createExportInfo(remembered.format, info, activeEditor->filepath.toStdString(), &qglview->cam, {});
   // Keep createExportInfo() defaults when a session restore omitted options.
@@ -4276,7 +4280,8 @@ bool MainWindow::performRememberedExport(bool checkPreconditions)
   return true;
 }
 
-bool MainWindow::runExportAsDialogFlow(bool checkPreconditions)
+bool MainWindow::runExportAsDialogFlow(bool checkPreconditions,
+                                       std::optional<FileFormat> requestedFormat)
 {
   if (GuiLocker::isLocked()) return false;
   const GuiLocker lock;
@@ -4292,7 +4297,17 @@ bool MainWindow::runExportAsDialogFlow(bool checkPreconditions)
 
   QString directory = exportStartDirectory();
   QString selectedFilter = byExt;
-  QString suggestedName = QString("%1.%2").arg(defaultExportBasename(), defaultExportSuffix());
+  QString defaultSuffix = defaultExportSuffix();
+  if (requestedFormat) {
+    for (const auto& choice : choices) {
+      if (choice.format == *requestedFormat) {
+        selectedFilter = choice.filter;
+        defaultSuffix = QString::fromStdString(fileformat::info(choice.format).suffix);
+        break;
+      }
+    }
+  }
+  QString suggestedName = QString("%1.%2").arg(defaultExportBasename(), defaultSuffix);
 
   while (true) {
     QFileDialog dialog(this, _("Export"));
@@ -4305,7 +4320,7 @@ bool MainWindow::runExportAsDialogFlow(bool checkPreconditions)
     dialog.setDirectory(directory);
     dialog.selectFile(suggestedName);
     // Matches design-save dialogs: Qt appends this when the user omits a suffix.
-    dialog.setDefaultSuffix(defaultExportSuffix());
+    dialog.setDefaultSuffix(defaultSuffix);
 
     if (dialog.exec() != QDialog::Accepted) return false;
 
@@ -4345,7 +4360,7 @@ bool MainWindow::runExportAsDialogFlow(bool checkPreconditions)
       }
       // Named filter: ensure the filename uses that format's suffix (setDefaultSuffix
       // only helps when the native dialog honors it; enforce after accept).
-      const QString expectedSuffix = QString::fromStdString(fileFormatInfoFor(format).suffix);
+      const QString expectedSuffix = QString::fromStdString(fileformat::info(format).suffix);
       const QFileInfo fi(filename);
       if (fi.suffix().compare(expectedSuffix, Qt::CaseInsensitive) != 0) {
         filename = fi.dir().filePath(fi.completeBaseName() + QLatin1Char('.') + expectedSuffix);
@@ -4361,7 +4376,10 @@ bool MainWindow::runExportAsDialogFlow(bool checkPreconditions)
       }
     }
 
-    if (!confirmExportFormat(format)) {
+    // The requested format was already confirmed by the caller. Only check again
+    // when the user switched to another one, and resume with that one after F6.
+    if (requestedFormat && format != *requestedFormat) pendingExportFormat_ = format;
+    if (format != requestedFormat && !confirmExportFormat(format)) {
       // Render-and-Export keeps the operation pending. Stop this dialog now;
       // actionRenderDone() will resume it after F6.
       if (pendingAfterRender_ != PendingAfterRender::None) return false;
@@ -4371,7 +4389,7 @@ bool MainWindow::runExportAsDialogFlow(bool checkPreconditions)
       continue;
     }
 
-    const FileFormatInfo info = fileFormatInfoFor(format);
+    const FileFormatInfo info = fileformat::info(format);
     ExportInfo exportInfo =
       createExportInfo(format, info, activeEditor->filepath.toStdString(), &qglview->cam, {});
 
@@ -4451,10 +4469,24 @@ void MainWindow::on_fileActionExportAs_triggered()
 
 void MainWindow::actionExportFileFormat(int fmt)
 {
-  // Kept for toolbar preference icon lookup / any remaining format actions.
-  // Prefer the unified Export / Export as flow.
-  Q_UNUSED(fmt);
-  actionExportAs();
+  // File > Export to format: same flow as Export as…, with the format preselected.
+  if (GuiLocker::isLocked()) return;
+  const auto format = static_cast<FileFormat>(fmt);
+  pendingAfterRender_ = PendingAfterRender::ExportAs;
+  pendingExportFormat_ = format;
+  // The format is known here, so check exactly what it needs (CSG and PNG work without F6).
+  if (!confirmExportFormat(format)) return;
+
+  // "Export Previous" clears the pending state; set it again for the dialog.
+  pendingAfterRender_ = PendingAfterRender::ExportAs;
+  pendingExportFormat_ = format;
+  if (!runExportAsDialogFlow(/*checkPreconditions=*/false, format)) {
+    if (!pendingAfterRenderEditor_ && pendingAfterRender_ == PendingAfterRender::ExportAs) {
+      clearPendingAfterRender();
+    }
+    return;
+  }
+  clearPendingAfterRender();
 }
 
 void MainWindow::on_editActionCopy_triggered()
@@ -4930,6 +4962,19 @@ void MainWindow::on_editActionFoldAll_triggered()
   activeEditor->foldUnfold();
 }
 
+// Shows the name of the current file in the titles of undocked docks.
+void MainWindow::updateDockTitles()
+{
+  const QString name = getCurrentFileName();
+  consoleDock->setNameSuffix(name);
+  errorLogDock->setNameSuffix(name);
+  animateDock->setNameSuffix(name);
+  fontListDock->setNameSuffix(name);
+  colorListDock->setNameSuffix(name);
+  viewportControlDock->setNameSuffix(name);
+  parameterDock->setNameSuffix(name);
+}
+
 QString MainWindow::getCurrentFileName() const
 {
   if (activeEditor == nullptr) return {};
@@ -4977,12 +5022,15 @@ void MainWindow::onTabManagerAboutToCloseEditor(EditorInterface *closingEditor)
   if (closingEditor == renderedEditor) {
     renderedEditor = nullptr;
 
-    // Invalidate renderers before we kill the CSG tree
-    this->qglview->setRenderer(nullptr);
+    // Invalidate renderers before we kill the CSG tree, with our own GL
+    // context current so their buffers are deleted where they were created.
+    this->qglview->withCurrentContext([this]() {
+      this->qglview->setRenderer(nullptr);
 #ifdef ENABLE_OPENCSG
-    this->previewRenderer = nullptr;
+      this->previewRenderer = nullptr;
 #endif
-    this->thrownTogetherRenderer = nullptr;
+      this->thrownTogetherRenderer = nullptr;
+    });
 
     // Remove previous CSG tree
     this->absoluteRootNode.reset();
@@ -5136,7 +5184,6 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 
 void MainWindow::dropEvent(QDropEvent *event)
 {
-  auto guard = scopedSetCurrentOutput();
   const QList<QUrl> urls = event->mimeData()->urls();
   for (const auto& url : urls) {
     handleFileDrop(url);
@@ -5146,14 +5193,43 @@ void MainWindow::dropEvent(QDropEvent *event)
 void MainWindow::handleFileDrop(const QUrl& url)
 {
   if (url.scheme() != "file") return;
+  // Also called directly when a file is dropped onto the editor, without dropEvent()
+  auto guard = scopedSetCurrentOutput();
   const auto fileName = url.toLocalFile();
-  const auto suffix = Importer::effectiveSuffixForOpen(fileName);
-  const auto cmd = Importer::knownFileExtensions.value(suffix);
-  if (cmd.isEmpty()) {
-    tabManager->open(fileName);
+  if (Importer::isImportSuffix(Importer::effectiveSuffixForOpen(fileName))) {
+    insertImport(fileName);
   } else {
-    activeEditor->insert(cmd.arg(fileName));
+    tabManager->open(fileName);
   }
+}
+
+void MainWindow::insertImport(const QString& fileName)
+{
+  int line = 0, col = 0;
+  activeEditor->getCursorPosition(&line, &col);
+  const QStringList lines = activeEditor->toPlainText().split(QLatin1Char('\n'));
+
+  // Insert whole lines above the cursor line, but never above the module import they need.
+  bool withHeader = false;
+  if (activeEditor->language == LANG_PYTHON) {
+    static const QRegularExpression header(
+      QStringLiteral("^from\\s+(pythonscad|_?openscad)\\s+import\\s+\\*"));
+    const auto headerLine = lines.indexOf(header);
+    withHeader = headerLine < 0;
+    line = std::max(line, static_cast<int>(headerLine) + 1);
+  }
+
+  QString text = Importer::importStatement(fileName, activeEditor->language, withHeader);
+  if (line < lines.size()) {
+    activeEditor->setCursorPosition(line, 0);
+  } else {
+    // The module import is the last line and has no line break yet.
+    activeEditor->setCursorPosition(lines.size() - 1, lines.last().size());
+    text.prepend(QLatin1Char('\n'));
+  }
+  activeEditor->insert(text);
+  // Continue below, so that several files keep their order.
+  activeEditor->setCursorPosition(line + text.trimmed().count(QLatin1Char('\n')) + 1, 0);
 }
 
 void MainWindow::on_helpActionAbout_triggered()
@@ -5804,6 +5880,34 @@ void MainWindow::setupDocks()
 }
 
 /**
+  Fill File > Import with one entry per format this build can read.
+ */
+void MainWindow::setupImportMenu()
+{
+  auto addEntry = [this](const QString& text, const QString& nameFilter) {
+    auto *action = menuImport->addAction(text);
+    connect(action, &QAction::triggered, this, [this, nameFilter]() { importWithDialog(nameFilter); });
+  };
+
+  addEntry(_("&Any supported file..."), Importer::allFormatsFilter());
+  std::optional<ImportFormat::Kind> lastKind;
+  for (const auto& format : Importer::formats()) {
+    if (!format.available) continue;
+    if (lastKind != format.kind) menuImport->addSeparator();
+    lastKind = format.kind;
+    addEntry(format.label(), format.label());
+  }
+}
+
+void MainWindow::importWithDialog(const QString& nameFilter)
+{
+  auto guard = scopedSetCurrentOutput();
+  for (const auto& fileInfo : UIUtils::importFiles(this, nameFilter)) {
+    insertImport(fileInfo.absoluteFilePath());
+  }
+}
+
+/**
   Connect menus and other actions.
  */
 void MainWindow::setupMenusAndActions()
@@ -5829,6 +5933,8 @@ void MainWindow::setupMenusAndActions()
   // File menu
   //
 
+
+  setupImportMenu();
 
   // Recent files
   updateRecentFileActions();
@@ -5880,7 +5986,7 @@ void MainWindow::setupMenusAndActions()
   exportMap[FileFormat::OFF] = this->fileActionExportOFF;
   exportMap[FileFormat::WRL] = this->fileActionExportWRL;
   exportMap[FileFormat::POV] = this->fileActionExportPOV;
-  exportMap[FileFormat::PS] = this->fileActionExportFoldable;
+  exportMap[FileFormat::PS] = this->fileActionExportPS;
   exportMap[FileFormat::STEP] = this->fileActionExportSTP;
   exportMap[FileFormat::GCODE] = this->fileActionExportGCode;
   exportMap[FileFormat::DXF] = this->fileActionExportDXF;

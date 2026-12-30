@@ -28,6 +28,9 @@
 #include "geometry/manifold/ManifoldGeometry.h"
 #include "geometry/manifold/manifoldutils.h"
 #endif
+#ifdef ENABLE_OCCT
+#include "geometry/brep/BRepGeometry.h"
+#endif
 
 static void *stdAlloc(void *userData, unsigned int size)
 {
@@ -509,8 +512,17 @@ Transform3d GeometryUtils::getResizeTransform(const BoundingBox& bbox, const Vec
 
   // Default scale (scale with 1 if the new size is 0)
   Vector3d scale(1, 1, 1);
-  for (int i = 0; i < 3; ++i)
-    if (newsize[i] > 0) scale[i] = newsize[i] / bbox.sizes()[i];
+  for (int i = 0; i < 3; ++i) {
+    if (newsize[i] > 0) {
+      // A flat object can't be scaled to a size in the direction it is flat in (that would
+      // need an infinite scale factor). Same behavior as the CGAL Nef version.
+      if (bbox.sizes()[i] == 0) {
+        LOG(message_group::Warning, "Resize in direction normal to flat object is not implemented");
+        return Transform3d::Identity();
+      }
+      scale[i] = newsize[i] / bbox.sizes()[i];
+    }
+  }
 
   // Autoscale where applicable
   double autoscale = scale[maxdim];
@@ -536,7 +548,11 @@ std::shared_ptr<const Geometry> GeometryUtils::getBackendSpecificGeometry(
       if (mani == nullptr) {
         mani = std::make_shared<ManifoldGeometry>();
       }
+#ifdef ENABLE_OCCT
+      return BRepUtils::carryExact(*ps, std::shared_ptr<const Geometry>(mani));
+#else
       return mani;
+#endif
     } else if (auto mani = std::dynamic_pointer_cast<const ManifoldGeometry>(geom)) {
       return geom;
     } else {
@@ -546,7 +562,12 @@ std::shared_ptr<const Geometry> GeometryUtils::getBackendSpecificGeometry(
 #endif
 #if ENABLE_CGAL
   if (auto ps = std::dynamic_pointer_cast<const PolySet>(geom)) {
+#ifdef ENABLE_OCCT
+    return BRepUtils::carryExact(
+      *ps, std::shared_ptr<const Geometry>(CGALUtils::createNefPolyhedronFromPolySet(*ps)));
+#else
     return CGALUtils::createNefPolyhedronFromPolySet(*ps);
+#endif
   } else if (auto poly = std::dynamic_pointer_cast<const CGALNefGeometry>(geom)) {
     return geom;
   } else {

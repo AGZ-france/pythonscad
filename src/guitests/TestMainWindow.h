@@ -8,4 +8,14 @@ class TestMainWindow : public UXTest
 private slots:
   void checkOpenTabPropagateToWindow();
   void checkSaveToShouldUpdateWindowTitle();
+  void checkFileDropLogsToConsole();
+  void copyColorName_data();
+  void copyColorName();
+  void importMenuListsAllFormats();
+  void importMenuInsertsStatement();
+  void importStatementPosition();
+  void exportFormatMenuListsAllFormats();
+  void exportFormatMenuPreselectsFormat_data();
+  void exportFormatMenuPreselectsFormat();
+  void exportPostScriptAcceptsAnyDimension();
 };

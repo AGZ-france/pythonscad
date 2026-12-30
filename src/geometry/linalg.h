@@ -63,6 +63,19 @@ public:
   Color4f(int r, int g, int b, int a = 255) { setRgba(r, g, b, a); }
   Color4f(float r = -1.0f, float g = -1.0f, float b = -1.0f, float a = -1.0f) : color_(r, g, b, a) {}
 
+  // Like the unpainted (-1) sentinel, this carries no explicit RGBA color.
+  // Preserve the cut-surface role through mesh operations until display time.
+  [[nodiscard]] static Color4f defaultCutout() { return Color4f(-2.0f, -2.0f, -2.0f, -2.0f); }
+  [[nodiscard]] bool isDefaultCutout() const { return *this == defaultCutout(); }
+
+  [[nodiscard]] Color4f resolved(const Color4f& material, const Color4f& cutout) const
+  {
+    Color4f result = isDefaultCutout() ? cutout : material;
+    if (hasRgb()) result.setRgb(r(), g(), b());
+    if (hasAlpha()) result.setAlpha(a());
+    return result;
+  }
+
   [[nodiscard]] bool isValid() const { return color_.minCoeff() >= 0.0f; }
   [[nodiscard]] bool hasRgb() const
   {
@@ -89,7 +102,13 @@ public:
 
   bool getRgba(int& r, int& g, int& b, int& a) const
   {
-    if (!isValid()) return false;
+    if (!isValid()) {
+      r = 0;
+      g = 0;
+      b = 0;
+      a = 255;
+      return false;
+    }
     r = std::clamp(static_cast<int>(this->r() * 255.0f), 0, 255);
     g = std::clamp(static_cast<int>(this->g() * 255.0f), 0, 255);
     b = std::clamp(static_cast<int>(this->b() * 255.0f), 0, 255);
@@ -99,7 +118,13 @@ public:
 
   bool getRgba(uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) const
   {
-    if (!isValid()) return false;
+    if (!isValid()) {
+      r = 0;
+      g = 0;
+      b = 0;
+      a = 255;
+      return false;
+    }
     r = static_cast<uint8_t>(std::clamp(this->r(), 0.0f, 1.0f) * 255.0f);
     g = static_cast<uint8_t>(std::clamp(this->g(), 0.0f, 1.0f) * 255.0f);
     b = static_cast<uint8_t>(std::clamp(this->b(), 0.0f, 1.0f) * 255.0f);
@@ -109,7 +134,13 @@ public:
 
   bool getRgba(float& r, float& g, float& b, float& a) const
   {
-    if (!isValid()) return false;
+    if (!isValid()) {
+      r = 0.0f;
+      g = 0.0f;
+      b = 0.0f;
+      a = 1.0f;
+      return false;
+    }
     r = this->r();
     g = this->g();
     b = this->b();

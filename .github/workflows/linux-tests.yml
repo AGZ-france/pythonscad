@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - release/**
   pull_request:
   workflow_dispatch:
 
@@ -28,6 +29,12 @@ jobs:
           - os: ubuntu-24.04
             # libqscintilla2-qt6-dev not packaged
             qt: qt5
+        include:
+          # Exact geometry (OpenCASCADE) on the newest leg; the other leg keeps
+          # covering builds without it (ENABLE_OCCT=OFF).
+          - os: ubuntu-24.04
+            qt: qt6
+            occt: true
 
     runs-on: ${{ matrix.os }}
 
@@ -48,8 +55,8 @@ jobs:
         TZ: Etc/UTC
       run: |
         which sudo || ( apt update && apt install -y sudo )
-        sudo -E ./scripts/get-dependencies.py --yes --profile pythonscad-${{ matrix.qt }}
-    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        sudo -E ./scripts/get-dependencies.py --yes --profile pythonscad-${{ matrix.qt }} ${{ matrix.occt && '--profile occt' || '' }}
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
     - name: Install gcovr
       run: uv sync --frozen --project .github/ci/openscad-coverage
     - name: Install Python test dependencies (IPython + pexpect for --ipython tests)
@@ -77,7 +84,7 @@ jobs:
         python3 -m pip install --break-system-packages --upgrade 'ipython>=9,<10' pexpect \
           || python3 -m pip install --upgrade 'ipython>=9,<10' pexpect
     - name: Build and test
-      run: ./scripts/github-ci.sh experimental enable_python enable_libfive ${{ matrix.qt }} build test coverage
+      run: ./scripts/github-ci.sh experimental enable_python enable_libfive ${{ matrix.occt && 'enable_occt' || '' }} ${{ matrix.qt }} build test coverage
     - name: Upload Test Result Report
       uses: actions/upload-artifact@v7
       if: ${{ always() }}

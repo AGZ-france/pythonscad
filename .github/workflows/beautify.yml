@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
     - master
+    - release/**
 
 permissions:
   contents: read
@@ -36,7 +37,7 @@ jobs:
 
     - name: Run check
       id: check
-      run: ./scripts/beautify.sh --check
+      run: ./scripts/beautify.sh --all --check
       continue-on-error: true
 
     - name: Generate patch

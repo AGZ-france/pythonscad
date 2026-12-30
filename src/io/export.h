@@ -71,6 +71,8 @@ const std::string& toSuffix(FileFormat format);
 bool canPreview(FileFormat format);
 bool is3D(FileFormat format);
 bool is2D(FileFormat format);
+// The dimension an object needs for this format, 0 if it is not limited to one (e.g. PostScript).
+unsigned int requiredDimension(FileFormat format);
 
 }  // namespace fileformat
 
@@ -323,6 +325,12 @@ struct ExportInfo {
   const Color4f defaultColor;
   const ColorScheme *colorScheme;
 
+  Color4f defaultCutoutColor() const
+  {
+    const auto& scheme = colorScheme ? *colorScheme : ColorMap::instance().defaultColorScheme();
+    return ColorMap::getColor(scheme, RenderColor::CGAL_FACE_BACK_COLOR);
+  }
+
   std::shared_ptr<const ExportPdfOptions> optionsPdf;
   std::shared_ptr<const Export3mfOptions> options3mf;
   std::shared_ptr<const ExportSvgOptions> optionsSvg;
@@ -363,6 +371,12 @@ ExportInfo createExportInfo(const FileFormat& format, const FileFormatInfo& info
 
 bool exportFileByName(const std::shared_ptr<const class Geometry>& root_geom,
                       const std::string& filename, const ExportInfo& exportInfo);
+// The pages of a document. None of them may be empty.
+using ExportPages = std::vector<std::shared_ptr<const Geometry>>;
+// True for the formats which can hold several pages: PDF, PostScript and SVG.
+bool supportsPages(FileFormat format);
+bool exportFileByName(const ExportPages& pages, const std::string& filename,
+                      const ExportInfo& exportInfo);
 bool exportFileStdOut(const std::shared_ptr<const class Geometry>& root_geom,
                       const ExportInfo& exportInfo);
 
@@ -370,19 +384,27 @@ void export_stl(const std::shared_ptr<const Geometry>& geom, std::ostream& outpu
 void export_3mf(const std::vector<struct Export3mfPartInfo>& infos, std::ostream& output,
                 const ExportInfo& exportInfo);
 void export_obj(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
-void export_off(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
-void export_wrl(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
-void export_ps(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
-void export_amf(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
+void export_off(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
+                const ExportInfo& exportInfo);
+void export_wrl(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
+                const ExportInfo& exportInfo);
+// 2D objects become printable pages, 3D objects are unfolded to paper models.
+void export_ps(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
+               const ExportInfo& exportInfo);
+// The pages must be all 2D or all 3D.
+void export_ps(const ExportPages& pages, std::ostream& output, const ExportInfo& exportInfo);
 void export_dxf(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
 void export_svg(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
                 const ExportInfo& exportInfo);
+// The pages must be 2D, they are placed side by side.
+void export_svg(const ExportPages& pages, std::ostream& output, const ExportInfo& exportInfo);
 void export_gcode(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
                   const ExportInfo& exportInfo);
 void export_pov(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
                 const ExportInfo& exportInfo);
 void export_pdf(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
                 const ExportInfo& exportInfo);
+void export_pdf(const ExportPages& pages, std::ostream& output, const ExportInfo& exportInfo);
 void export_step(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
                  const ExportInfo& exportInfo);
 void export_nefdbg(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
@@ -428,6 +450,9 @@ bool export_png(const std::shared_ptr<const class Geometry>& root_geom, const Vi
                 Camera& camera, std::ostream& output);
 bool export_png(const OffscreenView& glview, std::ostream& output);
 bool export_param(SourceFile *root, const fs::path& path, std::ostream& output);
+
+// Format a vector as three space-separated, shortest round-trip decimals.
+std::string formatExportVector(const Vector3d& v);
 
 std::unique_ptr<PolySet> createSortedPolySet(const PolySet& ps);
 void export_debug_polyset(const PolySet& ps);

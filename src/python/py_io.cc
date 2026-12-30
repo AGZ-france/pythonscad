@@ -42,6 +42,7 @@
 #include <platform/PlatformUtils.h>
 #include <handle_dep.h>
 #include <Expression.h>
+#include "core/customizer/ParameterOverrides.h"
 #include "BuiltinContext.h"
 #include <primitives.h>
 #include "pydata.h"
@@ -266,6 +267,59 @@ static bool python_export_obj_att_pre_encode()
   return true;
 }
 
+/* export([page1, page2, ...], file) for PDF, PostScript and SVG. An entry can be a list
+ * itself, whose objects are unioned on that page. Everything is checked before
+ * the file is opened, so that an error never leaves a partial file behind. */
+static PyObject *python_export_pages(PyObject *list, const char *file, FileFormat format)
+{
+  ExportPages pages;
+  for (Py_ssize_t i = 0; i < PyList_Size(list); i++) {
+    const int number = static_cast<int>(i) + 1;
+    PyObject *dict_raw = nullptr;
+    std::shared_ptr<AbstractNode> node = PyOpenSCADObjectToNodeMulti(PyList_GetItem(list, i), &dict_raw);
+    auto dict = py_owned(dict_raw);
+    if (PyErr_Occurred() != nullptr) return nullptr;
+    if (node == nullptr) {
+      PyErr_Format(PyExc_TypeError, "export(): list entry %d is not recognized as an object", number);
+      return nullptr;
+    }
+
+    Tree tree(node, "parent");
+    GeometryEvaluator geomevaluator(tree);
+    std::shared_ptr<const Geometry> geom = geomevaluator.evaluateGeometry(*tree.root(), false);
+    if (geom == nullptr || geom->isEmpty()) {
+      LOG(message_group::Export_Warning, "export(): list entry %1$d is empty, no page written for it.",
+          number);
+      continue;
+    }
+    if (format == FileFormat::SVG && geom->getDimension() != 2) {
+      PyErr_Format(PyExc_TypeError, "export(): list entry %d is not a 2D object, which SVG requires",
+                   number);
+      return nullptr;
+    }
+    if (format == FileFormat::PS && !pages.empty() && geom->getDimension() != pages[0]->getDimension()) {
+      PyErr_SetString(PyExc_TypeError,
+                      "export(): 2D and 3D objects cannot be mixed in one PostScript file");
+      return nullptr;
+    }
+    pages.push_back(std::move(geom));
+  }
+  if (pages.empty()) {
+    PyErr_SetString(PyExc_ValueError, "export(): all objects are empty, there is nothing to export");
+    return nullptr;
+  }
+
+  Camera camera;
+  camera.viewall = true;
+  camera.autocenter = true;
+  const ExportInfo exportInfo = createExportInfo(format, fileformat::info(format), file, &camera, {});
+  if (!exportFileByName(pages, file, exportInfo)) {
+    PyErr_Format(PyExc_OSError, "export(): failed to write file '%s'", file);
+    return nullptr;
+  }
+  Py_RETURN_NONE;
+}
+
 PyObject *python_export_core(PyObject *obj, char *file)
 {
   if (pythonDryRun || pythonPreview) {
@@ -274,12 +328,7 @@ PyObject *python_export_core(PyObject *obj, char *file)
      * pythonPreview false. */
     Py_RETURN_NONE;
   }
-  std::string filename;
-  if (python_scriptpath.string().size() > 0)
-    filename = lookup_file(file, python_scriptpath.parent_path().u8string(), ".",
-                           FileOperation::Export);  // TODO problem hbier
-  else filename = file;
-  const auto path = fs::path(filename);
+  const auto path = fs::path(file);
   std::string suffix = path.has_extension() ? path.extension().generic_string().substr(1) : "";
   boost::algorithm::to_lower(suffix);
   python_result_obj = obj;
@@ -287,6 +336,11 @@ PyObject *python_export_core(PyObject *obj, char *file)
   FileFormat exportFileFormat = FileFormat::BINARY_STL;
   if (!fileformat::fromIdentifier(suffix, exportFileFormat)) {
     LOG("Invalid suffix %1$s. Defaulting to binary STL.", suffix);
+  }
+
+  /* A list with a single entry stays an ordinary export without page markup. */
+  if (supportsPages(exportFileFormat) && PyList_Check(obj) && PyList_Size(obj) > 1) {
+    return python_export_pages(obj, file, exportFileFormat);
   }
 
   /* Pre-render the OBJ attribute block now (while we hold the GIL
@@ -546,8 +600,7 @@ PyObject *do_import_python(PyObject *self, PyObject *args, PyObject *kwargs, Imp
     PyErr_SetString(PyExc_ValueError, "osimport(): filename must not be empty");
     return NULL;
   }
-  filename = lookup_file(v, python_scriptpath.parent_path().u8string(),
-                         instance->location().filePath().parent_path().string());
+  filename = lookup_file(v, python_scriptpath.parent_path().u8string());
   {
     const fs::path fpath = fs::u8path(filename);
     if (!fs::exists(fpath)) {
@@ -770,6 +823,41 @@ PyObject *python_str(PyObject *self)
   else stream << "Invalid OpenSCAD Object";
 
   return PyUnicode_FromStringAndSize(stream.str().c_str(), stream.str().size());
+}
+
+/* Convert a customizer value to Python. Returns `fallback` if `expr` holds
+ * nothing that a parameter can use. */
+static PyObject *python_parameter_value(const std::shared_ptr<Expression>& expr, PyObject *default_value,
+                                        PyObject *fallback)
+{
+  PyObject *result = fallback;
+  const auto& lit = std::dynamic_pointer_cast<Literal>(expr);
+  if (lit != nullptr) {
+    // Finished values are stored as OpenSCAD NUMBER (double). Preserve the
+    // Python default's type so int parameters stay int across GUI re-previews.
+    if (lit->isDouble()) {
+      if (!PyBool_Check(default_value) && PyLong_Check(default_value)) {
+        result = PyLong_FromLongLong(std::llround(lit->toDouble()));
+      } else {
+        result = PyFloat_FromDouble(lit->toDouble());
+      }
+    }
+    if (lit->isString()) result = PyUnicode_FromString(lit->toString().c_str());
+    if (lit->isBool()) result = lit->toBool() ? Py_True : Py_False;
+  }
+  // Handle vector values
+  const auto& vec = std::dynamic_pointer_cast<Vector>(expr);
+  if (vec != nullptr) {
+    PyObject *result_list = PyList_New(vec->getChildren().size());
+    for (size_t j = 0; j < vec->getChildren().size(); j++) {
+      const auto& child_lit = std::dynamic_pointer_cast<Literal>(vec->getChildren()[j]);
+      if (child_lit && child_lit->isDouble()) {
+        PyList_SetItem(result_list, j, PyFloat_FromDouble(child_lit->toDouble()));
+      }
+    }
+    result = result_list;
+  }
+  return result;
 }
 
 static PyObject *python_register_parameter_impl(PyObject *args, PyObject *kwargs, bool inject_global)
@@ -1021,33 +1109,13 @@ static PyObject *python_register_parameter_impl(PyObject *args, PyObject *kwargs
     PyObject *value_effective = value;
     for (unsigned int i = 0; i < customizer_parameters_finished.size(); i++) {
       if (customizer_parameters_finished[i]->getName() == name) {
-        auto expr = customizer_parameters_finished[i]->getExpr();
-        const auto& lit = std::dynamic_pointer_cast<Literal>(expr);
-        if (lit != nullptr) {
-          // Finished values are stored as OpenSCAD NUMBER (double). Preserve the
-          // Python default's type so int parameters stay int across GUI re-previews.
-          if (lit->isDouble()) {
-            if (!is_bool && PyLong_Check(value)) {
-              value_effective = PyLong_FromLongLong(std::llround(lit->toDouble()));
-            } else {
-              value_effective = PyFloat_FromDouble(lit->toDouble());
-            }
-          }
-          if (lit->isString()) value_effective = PyUnicode_FromString(lit->toString().c_str());
-          if (lit->isBool()) value_effective = lit->toBool() ? Py_True : Py_False;
-        }
-        // Handle vector values
-        const auto& vec = std::dynamic_pointer_cast<Vector>(expr);
-        if (vec != nullptr) {
-          PyObject *result_list = PyList_New(vec->getChildren().size());
-          for (size_t j = 0; j < vec->getChildren().size(); j++) {
-            const auto& child_lit = std::dynamic_pointer_cast<Literal>(vec->getChildren()[j]);
-            if (child_lit && child_lit->isDouble()) {
-              PyList_SetItem(result_list, j, PyFloat_FromDouble(child_lit->toDouble()));
-            }
-          }
-          value_effective = result_list;
-        }
+        value_effective =
+          python_parameter_value(customizer_parameters_finished[i]->getExpr(), value, value_effective);
+      }
+    }
+    if (!customizer_overrides.empty()) {
+      if (const auto expr = customizer_overrides.valueFor(*assignment)) {
+        value_effective = python_parameter_value(expr, value, value_effective);
       }
     }
     // Only set global variable if the pure function feature is not enabled
@@ -1120,7 +1188,7 @@ PyObject *python_osuse_include(int mode, PyObject *self, PyObject *args, PyObjec
     PyErr_SetString(PyExc_ValueError, "osuse(): filename must not be empty");
     return NULL;
   }
-  std::string includedfile = lookup_file(file, python_scriptpath.parent_path().u8string(), ".");
+  std::string includedfile = lookup_file(file, python_scriptpath.parent_path().u8string());
   const fs::path requested_path = fs::u8path(file);
   if (!requested_path.is_absolute() && !fs::exists(fs::u8path(includedfile))) {
     // Fall back to OpenSCAD's library paths when file not found.

@@ -37,6 +37,9 @@ PyObject *python_cube(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_sphere(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_cylinder(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_polyhedron(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_nurbs_surface(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_nurbs_patches(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_oo_nurbs_patches(PyObject *obj, PyObject *args, PyObject *kwargs);
 PyObject *python_square(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_circle(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_polygon(PyObject *self, PyObject *args, PyObject *kwargs);
@@ -196,6 +199,13 @@ PyObject *python_oo_oversample(PyObject *obj, PyObject *args, PyObject *kwargs);
 PyObject *python_debug(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_oo_debug(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_repair(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_check(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_oo_internal(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_oo_external(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_oo_slope(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_oo_overhang(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_oo_draft(PyObject *self, PyObject *args, PyObject *kwargs);
+PyObject *python_oo_select(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_oo_repair(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_fillet(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *python_oo_fillet(PyObject *obj, PyObject *args, PyObject *kwargs);
@@ -316,7 +326,8 @@ PyObject *python_offset_core(PyObject *obj, double r, double delta, PyObject *ch
 PyObject *python_oversample_core(PyObject *obj, int n, PyObject *round);
 PyObject *python_debug_core(PyObject *obj, PyObject *faces);
 PyObject *python_repair_core(PyObject *obj, PyObject *color);
-PyObject *python_fillet_core(PyObject *obj, double r, int fn, PyObject *sel, double minang);
+PyObject *python_fillet_core(PyObject *obj, double r, int fn, PyObject *sel, double minang,
+                             const char *selmode = nullptr);
 
 #if defined(ENABLE_EXPERIMENTAL) && defined(ENABLE_CGAL)
 PyObject *python_roof_core(PyObject *obj, const char *method, int convexity, double fn, double fa,

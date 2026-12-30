@@ -322,11 +322,19 @@ PythonSCAD supports two geometry computation backends:
 
 ### Test coverage requirement
 
-**CRITICAL:** New functionality MUST ship with test coverage in the same PR
-(or an inseparable follow-up commit on the same branch). Do not merge feature
-or bug-fix work without a regression test, unit test, or other automated
-check that would fail if the change were reverted. Pure docs/chore changes
-are exempt when there is nothing meaningful to assert.
+**CRITICAL:** Any change to the OpenSCAD/PythonSCAD *product behavior* MUST
+ship with test coverage in the same PR (or an inseparable follow-up commit on
+the same branch). This covers new features as well as fixes or adaptations of
+the language, geometry, import/export and Python API, for example a change to
+`MultiToolExporter` or to the `cube()` function. Do not merge such work without
+a regression test, unit test, or other automated check that would fail if the
+change were reverted.
+
+The following are exempt, because there is nothing meaningful to assert in the
+repository's own test suite: build-system, CI/workflow and packaging fixes
+(CMake, GitHub Actions, release scripts and similar), dependency bumps, and
+pure docs/chore changes. Add a test for those only when it is cheap and
+meaningful.
 
 ### Adding a New Module/Function
 
@@ -541,11 +549,14 @@ smoke testing, JavaScript API (`EmsInitPython` / `EmsEvaluatePython`), and known
 PythonSCAD uses automated semantic versioning via Release Please bot:
 
 - Version is determined from conventional commit messages
-- `feat:` commits bump patch version before 1.0, and minor version after 1.0
-- `fix:` commits bump patch version
-- `feat!:` or `BREAKING CHANGE:` bump minor version before 1.0, and major
-  version after 1.0
-- Release PR is auto-created when commits are merged to master
-- Merging Release PR creates git tag and GitHub release
+- On `master`: `feat:` bumps minor, `fix:` bumps patch, `feat!:` /
+  `BREAKING CHANGE:` bumps major
+- On `release/X.Y` maintenance branches: always bump patch
+  (`.release-please-config.release.json`)
+- Release PR is auto-created when releasable commits land on the target branch
+- Merging a Release PR creates a git tag and GitHub release
+- After each minor tag, cut `release/X.Y` with
+  `./scripts/cut-release-branch.sh X.Y.Z` so hotfixes can ship while
+  `master` continues toward the next minor
 
 See `VERSIONING.md` for complete details.

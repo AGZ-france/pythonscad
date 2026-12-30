@@ -36,10 +36,6 @@ const Feature Feature::ExperimentalPythonSeparateObjects(
   "unioning them, so 3MF export can write one object per part.");
 const Feature Feature::ExperimentalVxORenderersIndexing("vertex-object-renderers-indexing",
                                                         "Enable indexing in vertex object renderers");
-const Feature Feature::ExperimentalPredictibleOutput(
-  "predictible-output",
-  "Attempt to produce predictible, diffable outputs (e.g. sorting the STL, or remeshing in a determined "
-  "order)");
 const Feature Feature::ExperimentalVectorSwizzle(
   "vector-swizzle", "Enable vector swizzling (e.g. <code>vec4.zyx</code> to reverse a 3D vector).");
 const Feature Feature::ExperimentalDiscretizationByError(
@@ -49,6 +45,13 @@ const Feature Feature::ExperimentalAiFeatures("ai-features",
                                               "Enable AI features (Note: AI integration is under "
                                               "development and does not connect to external APIs yet).");
 
+#ifdef ENABLE_OCCT
+const Feature Feature::ExperimentalOcct(
+  "occt",
+  "Exact B-Rep geometry with OpenCASCADE: primitives, polyhedra, extrusions and their booleans are "
+  "exported as exact STEP, and STEP files are imported through OpenCASCADE (changing it flushes the "
+  "caches).");
+#endif
 #ifdef ENABLE_PYTHON
 const Feature Feature::ExperimentalPythonEngine(
   "python-engine", "Enable experimental Python Engine (implies risk of malicious scripts downloaded).");

@@ -29,6 +29,7 @@
 #include <ctime>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -98,8 +99,10 @@ public:
   std::shared_ptr<AbstractNode> rootNode;          // Root if the root modifier (!) is used
   Tree tree;
   EditorInterface *activeEditor = nullptr;
-  TabManager *tabManager;
-  AIDock *aiDock;
+  // nullptr until setupEditor(): the window is registered in WindowManager earlier,
+  // and nested event loops (autosave timer) may see it half-constructed.
+  TabManager *tabManager = nullptr;
+  AIDock *aiDock = nullptr;
 
   std::shared_ptr<const Geometry> rootGeom;
   std::shared_ptr<Renderer> geomRenderer;
@@ -290,19 +293,24 @@ private:
   Dock *findVisibleDockToActivate(int offset) const;
   Dock *getNextDockFromSender(QObject *sender);
   void addExportActions(QToolBar *toolbar, QAction *action) const;
+  void setupImportMenu();
+  /// Let the user pick files and insert an import statement for each.
+  void importWithDialog(const QString& nameFilter);
   QAction *formatIdentifierToAction(const std::string& identifier) const;
   QString getDockBaseName(const QString& title) const;
   QString exportStartDirectory() const;
   QString defaultExportBasename() const;
   QString defaultExportSuffix() const;
-  FileFormatInfo fileFormatInfoFor(FileFormat format) const;
   bool promptExportOptions(FileFormat format, ExportInfo& exportInfo);
   bool confirmExportPreconditions();
   bool confirmExportFormat(FileFormat format);
   bool writeExportFile(const QString& filename, FileFormat format, ExportInfo& exportInfo);
   void rememberSuccessfulExport(const QString& filename, FileFormat format,
                                 const ExportInfo& exportInfo);
-  bool runExportAsDialogFlow(bool checkPreconditions = true);
+  /// With requestedFormat, the save-as dialog opens with that format preselected. The caller must
+  /// have validated it with confirmExportFormat(), so it is not checked again.
+  bool runExportAsDialogFlow(bool checkPreconditions = true,
+                             std::optional<FileFormat> requestedFormat = std::nullopt);
   bool performRememberedExport(bool checkPreconditions = true);
 
   LibraryInfoDialog *libraryInfoDialog{nullptr};
@@ -312,8 +320,11 @@ private:
 public slots:
   void updateExportActions();
   void updateRecentFiles(const QString& FileSavedOrOpened);
+  void updateDockTitles();
   void updateRecentFileActions();
   void handleFileDrop(const QUrl& url);
+  /// Insert a statement that imports the file, in the language of the active editor.
+  void insertImport(const QString& fileName);
   void compileCSGDone();
 
 private slots:
@@ -581,6 +592,8 @@ private:
   inline static QString lastExportDirectory;
   enum class PendingAfterRender { None, Export, ExportAs, Print3D };
   PendingAfterRender pendingAfterRender_{PendingAfterRender::None};
+  /// Format picked in File > Export to format; kept so Render-and-Export resumes with it.
+  std::optional<FileFormat> pendingExportFormat_;
   /// Tab that started Render-and-Export/Print; restored before resuming.
   EditorInterface *pendingAfterRenderEditor_{nullptr};
   /// Cross-tab geometry ownership acknowledged for the current export action.
@@ -589,6 +602,8 @@ private:
   std::unordered_map<QString, QString> exportPaths;  // for each file type, where it was exported to last
   // look up the last export path and generate one if not found
   QString exportPath(const QString& suffix, const QString& basename = "");
+  // The editor whose content the last render (F6), and so rootGeom, came from
+  EditorInterface *rootGeomEditor = nullptr;
   int lastParserErrorPos{-1};  // last highlighted error position
   int tabCount = 0;
   ExportPdfPaperSize sizeString2Enum(const QString& current);

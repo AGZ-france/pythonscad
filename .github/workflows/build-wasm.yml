@@ -4,9 +4,10 @@ on:
   push:
     branches:
       - master
+      - release/**
   pull_request:
   release:
-    types: [created]
+    types: [published]
   workflow_dispatch:
     inputs:
       upload_to_release:
@@ -72,7 +73,7 @@ jobs:
       - name: Fetch tags for version detection
         run: |
           git fetch --unshallow --tags || git fetch --tags
-          git describe --tags --always --dirty
+          git describe --tags --always --dirty --match 'v[0-9]*.[0-9]*.[0-9]*'
 
       - name: Setup tmate session (debug)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.debug_enabled }}
@@ -139,6 +140,23 @@ jobs:
               echo 'PASS'
             "
 
+      - name: Smoke test parameter values
+        run: |
+          docker run --rm -i \
+            -v "$PWD:/src:rw" \
+            -v "$PWD/libraries/python:/cpython-wasm/lib/pythonscad/libraries/python:ro" \
+            -w /src/build-wasm-node \
+            pythonscad-wasm-python-base:local \
+            bash -c "
+              set -euo pipefail
+              node pythonscad.js --trust-python -o /tmp/params.csg \
+                -p /src/tests/data/pythonscad-echo/add_parameter_set.json -P custom \
+                /src/tests/data/pythonscad-echo/add_parameter_set.py
+              cat /tmp/params.csg
+              grep -qF 'cube(size = [80, 5, 9]' /tmp/params.csg || { echo 'FAIL: parameter set not applied'; exit 1; }
+              echo 'PASS'
+            "
+
       - name: Smoke test Minkowski logo
         run: |
           docker run --rm -i \
@@ -181,7 +199,10 @@ jobs:
       - name: Package web artifacts
         id: package
         run: |
-          VERSION=$(git describe --tags --always)
+          # Only PythonSCAD release tags: upstream-sync/* tags contain a slash,
+          # which would turn the zip name into a non-existent directory path.
+          VERSION=$(git describe --tags --always --match 'v[0-9]*.[0-9]*.[0-9]*')
+          VERSION=${VERSION//\//-}
           mkdir -p dist-wasm/wasm-test dist-wasm/vendor
           cp build-wasm-web/pythonscad.js \
              build-wasm-web/pythonscad.wasm \
@@ -252,10 +273,20 @@ jobs:
       skip: ${{ steps.targets.outputs.skip }}
       targets: ${{ steps.targets.outputs.targets }}
     steps:
+      # Needed so release events can compare the new tag against all semver
+      # tags and skip production deploys for older maintenance-line patches.
+      - name: Checkout repository
+        if: github.event_name == 'release'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
       - id: targets
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || '' }}
           INPUT_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_target || '' }}
         run: |
           set -euo pipefail
@@ -268,7 +299,11 @@ jobs:
           targets=()
           case "$EVENT" in
             release)
-              targets+=("production" "test")
+              # Patch releases on older release/X.Y lines must not roll the
+              # production playground back to that older tree.
+              if ./.github/scripts/is-latest-semver-tag.sh "$RELEASE_TAG"; then
+                targets+=("production" "test")
+              fi
               ;;
             push)
               if [ "$REF" = "refs/heads/master" ]; then

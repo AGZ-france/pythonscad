@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cassert>
+#include <functional>
 #include <map>
 #include <memory>
 #include <utility>
@@ -110,6 +111,18 @@ std::vector<IndexedColorFace> mergeTriangles(const std::vector<IndexedColorFace>
 std::unordered_map<EdgeKey, EdgeVal, boost::hash<EdgeKey>> createEdgeDb(
   const std::vector<IndexedFace>& indices, int& error);
 
+// Decides whether the edge between vertices a and b gets a fillet. a and b
+// are indices into the vertices of the PolySet passed to createFilletInt,
+// with a < b. createFilletInt caches the result per edge, so the selector
+// is called at most once for each edge.
+using FilletEdgeSelector = std::function<bool(int a, int b)>;
+
+// Rounds the edges chosen by edge_sel; nullptr selects every edge. Edges
+// flatter than minang are never rounded.
+std::unique_ptr<const Geometry> createFilletInt(std::shared_ptr<const PolySet> ps,
+                                                const FilletEdgeSelector& edge_sel, double r_, int bn,
+                                                double minang, double min_edge_len = 0);
+
 VectorOfVector2d alterprofile(VectorOfVector2d vertices, double scalex, double scaley, double origin_x,
                               double origin_y, double offset_x, double offset_y, double rot);
 // This evaluates a node tree into concrete geometry usign an underlying geometry engine
@@ -137,6 +150,7 @@ public:
   Response visit(State& state, const PullNode& node) override;
   Response visit(State& state, const DebugNode& node) override;
   Response visit(State& state, const RepairNode& node) override;
+  Response visit(State& state, const CheckNode& node) override;
   Response visit(State& state, const WrapNode& node) override;
 #if defined(ENABLE_EXPERIMENTAL) && defined(ENABLE_CGAL)
   Response visit(State& state, const RoofNode& node) override;

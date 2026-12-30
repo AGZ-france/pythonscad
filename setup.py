@@ -347,7 +347,10 @@ def get_extra_compile_args():
     if IS_WINDOWS:
         # Disable MSVC whole-program optimization; the wheel links the full
         # extension for every Python ABI and /GL exhausts linker heap on CI.
-        return ["/bigobj", "/EHsc", "/std:c++20", "/Zc:strictStrings-", "/Zc:char8_t-", "/GL-"]
+        # /MP provides multi-process compilation; the custom ThreadPoolExecutor
+        # parallel path in BuildExtWithLexYacc is Unix/_compile-only and must
+        # not run on MSVC (base _compile is a no-op).
+        return ["/bigobj", "/EHsc", "/std:c++20", "/Zc:strictStrings-", "/Zc:char8_t-", "/GL-", "/MP"]
     args = ["-std=c++17"]
     if IS_DARWIN:
         args.append("-stdlib=libc++")
@@ -596,9 +599,15 @@ class BuildExtWithLexYacc(build_ext):
         workers = self.parallel
         if workers is True:
             workers = os.cpu_count()
+        # MSVCCompiler implements compile() itself and leaves the base
+        # _compile() as a no-op. Calling the Unix-style parallel path on
+        # Windows therefore "succeeds" without producing any .obj files and
+        # the link step fails with LNK1181. Keep this path for Unix only;
+        # Windows uses /MP via get_extra_compile_args() instead.
         parallel_compile_methods = ("_setup_compile", "_get_cc_args", "_compile")
-        supports_parallel_compile = all(
-            hasattr(self.compiler, method) for method in parallel_compile_methods
+        supports_parallel_compile = (
+            not IS_WINDOWS
+            and all(hasattr(self.compiler, method) for method in parallel_compile_methods)
         )
         if workers and workers > 1 and supports_parallel_compile:
             def compile_in_parallel(
@@ -711,6 +720,7 @@ def main():
               "src/python/py_transform.cc",
               "src/python/py_extrude.cc",
               "src/python/py_csg.cc",
+              "src/python/py_drc.cc",
               "src/python/py_analysis.cc",
               "src/python/py_ops.cc",
               "src/python/py_io.cc",
@@ -718,7 +728,9 @@ def main():
               "src/python/pydata.cc",
               "src/python/pyopenscad.cc",
               "src/python/python_runtime.cc",
+              "src/python/pymodulecleanup.cc",
               "src/python/pymod.cc",
+              "src/python/MeshSdf.cc",
               "src/python/pip_fixer.cc"
             ]
     geometry = [
@@ -728,8 +740,16 @@ def main():
               "src/geometry/roof_vd.cc",
               "src/geometry/skin.cc",
               "src/geometry/patch.cc",
+              "src/geometry/facing_check.cc",
+              "src/geometry/select_check.cc",
+              "src/geometry/slope_check.cc",
+              "src/geometry/drc_mesh.cc",
               "src/geometry/linear_extrude.cc",
               "src/geometry/organic_resample.cc",
+              "src/geometry/nurbs/NurbsSpec.cc",
+              "src/geometry/nurbs/NurbsCage.cc",
+              "src/geometry/nurbs/NurbsEvaluate.cc",
+              "src/geometry/nurbs/NurbsPatch.cc",
               "src/geometry/cgal/CGALCache.cc",
               "src/geometry/cgal/cgalutils.cc",
               "src/geometry/cgal/cgalutils-kernel.cc",
@@ -744,6 +764,9 @@ def main():
               "src/geometry/cgal/cgalutils-convex.cc",
               "src/geometry/cgal/cgalutils-project.cc",
               "src/geometry/cgal/cgalutils-closed.cc",
+              "src/geometry/brep/BRepGeometry.cc",
+              "src/geometry/brep/ExactShape.cc",
+              "src/geometry/nurbs/NurbsBRep.cc",
               "src/geometry/Geometry.cc",
               "src/geometry/GeometryCache.cc",
               "src/geometry/GeometryUtils.cc",
@@ -752,8 +775,6 @@ def main():
               "src/geometry/PolySet.cc",
               "src/geometry/PolySetBuilder.cc",
               "src/geometry/PolySetUtils.cc",
-              "src/geometry/Surface.cc",
-              "src/geometry/Curve.cc",
               "src/geometry/ClipperUtils.cc",
               "src/geometry/linalg.cc",
               "src/geometry/manifold/ManifoldGeometry.cc",
@@ -791,6 +812,7 @@ def main():
               "src/core/OversampleNode.cc",
               "src/core/WrapNode.cc",
               "src/core/DebugNode.cc",
+              "src/core/CheckNode.cc",
               "src/core/PathExtrudeNode.cc",
               "src/core/GroupModule.cc",
               "src/core/SkinNode.cc",
@@ -833,6 +855,8 @@ def main():
               "src/core/FreetypeRenderer.cc",
               "src/core/DrawingCallback.cc",
               "src/core/customizer/Annotation.cc",
+              "src/core/customizer/ParameterObject.cc",
+              "src/core/customizer/ParameterOverrides.cc",
               "src/core/node.cc",
               "src/core/node_clone.cc",
               "src/core/progress.cc",

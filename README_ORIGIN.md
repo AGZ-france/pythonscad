@@ -226,10 +226,10 @@ Follow the instructions for the platform you're compiling on below.
 - [double-conversion (2.0.1 -> )](https://github.com/google/double-conversion/)
 
 For the test suite, additional requirements are:
+* Python3 (3.9 -> )
+* [Ghostscript (10.x ->)](https://www.ghostscript.com/index.html)
+* [Catch2 (3.0 ->)](https://github.com/catchorg/Catch2)
 
-- Python3 (3.8 -> )
-- [Ghostscript (10.x ->)](https://www.ghostscript.com/index.html)
-- [Catch2 (3.0 ->)](https://github.com/catchorg/Catch2)
 
 ## Getting the source code
 
@@ -242,7 +242,7 @@ git clone https://github.com/pythonscad/pythonscad.git
 This will download the latest sources into a directory named
 `pythonscad`.
 
-To pull the various submodules (incl. the [MCAD library](https://github.com/openscad/MCAD)), do the following:
+To pull the various submodules, do the following:
 
 ```shell
 cd pythonscad

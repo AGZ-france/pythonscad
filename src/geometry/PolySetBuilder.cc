@@ -163,7 +163,7 @@ void PolySetBuilder::endPolygon(const Color4f& color)
   if (current_polygon_.size() >= 3) {
     indices_.push_back(current_polygon_);
 
-    if (color.isValid()) {
+    if (color != Color4f()) {
       if (color_indices_.empty() && indices_.size() > 1) {
         color_indices_.resize(indices_.size() - 1, -1);
       }
@@ -174,6 +174,8 @@ void PolySetBuilder::endPolygon(const Color4f& color)
       } else {
         color_indices_.push_back(it - colors_.begin());
       }
+    } else if (!color_indices_.empty() && color_indices_.size() < indices_.size()) {
+      color_indices_.push_back(-1);
     }
   }
   current_polygon_.clear();
@@ -184,10 +186,10 @@ void PolySetBuilder::appendPolySet(const PolySet& ps)
   // Copy color indices lazily.
   if (!ps.color_indices.empty()) {
     // If we hadn't built color_indices_ yet, catch up / fill w/ -1.
-    if (color_indices_.empty() && !indices_.empty()) {
+    if (color_indices_.empty()) {
+      color_indices_.reserve(indices_.size() + ps.color_indices.size());
       color_indices_.resize(indices_.size(), -1);
     }
-    color_indices_.reserve(color_indices_.size() + ps.color_indices.size());
 
     auto nColors = ps.colors.size();
     std::vector<uint32_t> color_map(nColors);
@@ -210,7 +212,12 @@ void PolySetBuilder::appendPolySet(const PolySet& ps)
     color_indices_.resize(color_indices_.size() + ps.indices.size(), -1);
   }
 
-  reserve(numVertices() + ps.vertices.size(), numPolygons() + ps.indices.size());
+  // Reserve for the first mesh, then let the containers grow amortized. An exact
+  // reserve at each append repeatedly moves all previously accumulated faces.
+  if (indices_.empty()) {
+    vertices_.reserve(vertices_.size() + ps.vertices.size());
+    indices_.reserve(ps.indices.size());
+  }
   for (const auto& poly : ps.indices) {
     beginPolygon(poly.size());
     for (const auto& ind : poly) {
@@ -236,39 +243,6 @@ void PolySetBuilder::copyVertices(std::vector<Vector3f>& vertices)
   for (const Vector3d& f : verticesD) vertices.push_back(Vector3f(f[0], f[1], f[2]));
 }
 
-void PolySetBuilder::addCurve(std::shared_ptr<Curve> new_curve)
-{
-  if (new_curve->start > new_curve->end) new_curve->reverse();
-  auto arc_new_curve = std::dynamic_pointer_cast<ArcCurve>(new_curve);
-  if (arc_new_curve != nullptr) {
-    for (auto& curve : curves) {
-      auto arc_curve = std::dynamic_pointer_cast<ArcCurve>(curve);
-      if (arc_curve != nullptr) {
-        if (arc_curve->operator==(*arc_new_curve)) return;  // duplicate
-      }
-    }
-  }
-  for (auto& curve : curves)
-    if (curve->operator==(*new_curve)) return;  // duplicate
-  curves.push_back(new_curve);
-}
-
-void PolySetBuilder::addSurface(std::shared_ptr<Surface> new_surface)
-{
-  auto cyl_new_surface = std::dynamic_pointer_cast<CylinderSurface>(new_surface);
-  if (cyl_new_surface != nullptr) {
-    for (auto& surface : surfaces) {
-      auto cyl_surface = std::dynamic_pointer_cast<CylinderSurface>(surface);
-      if (cyl_surface != nullptr) {
-        if (cyl_surface->operator==(*cyl_new_surface)) return;  // duplicate
-      }
-    }
-  }
-  for (auto& surface : surfaces)
-    if (surface->operator==(*new_surface)) return;  // duplicate
-  surfaces.push_back(new_surface);
-}
-
 std::unique_ptr<PolySet> PolySetBuilder::build()
 {
   endPolygon();
@@ -278,8 +252,6 @@ std::unique_ptr<PolySet> PolySetBuilder::build()
   polyset->indices = std::move(indices_);
   polyset->color_indices = std::move(color_indices_);
   polyset->colors = std::move(colors_);
-  polyset->curves = std::move(curves);
-  polyset->surfaces = std::move(surfaces);
   polyset->setConvexity(convexity_);
   bool is_triangular = true;
   for (const auto& face : polyset->indices) {

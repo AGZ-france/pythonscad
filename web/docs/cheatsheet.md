@@ -17,9 +17,9 @@
       <div>Create a rounded cube or box; set center=True to center it</div>
       <div><code>rounded_cube([30, 20, 10], r=2, center=True).show()</code></div>
 
-      <div class="func"><code><a href="../reference/primitives3d/#sphere">sphere</a>(r | d)</code></div>
-      <div>Create a sphere with radius r or diameter d</div>
-      <div><code>sphere(15).show()</code></div>
+      <div class="func"><code><a href="../reference/primitives3d/#sphere">sphere</a>(r | d, style=...)</code></div>
+      <div>Create a sphere; style="octa" uses octahedral tessellation</div>
+      <div><code>sphere(15, style="octa").show()</code></div>
 
       <div class="func"><code><a href="../reference/primitives3d/#cylinder">cylinder</a>(h, r|d, center)</code></div>
       <div>Create a cylinder or cone with height h and radii</div>
@@ -388,6 +388,9 @@
       <div class="func"><code><a href="../reference/display/#multi-object-3mf-export">export</a>({"name": solid, ...}, "out.3mf")</code></div>
       <div>Multi-object 3MF: dict keys = part names (.3mf only)</div>
       <div><code>export({"a": cube(5), "b": sphere(3)}, "parts.3mf")</code></div>
+      <div class="func"><code><a href="../reference/display/#multi-page-pdf-postscript-and-svg-export">export</a>([shape, ...], "out.pdf")</code></div>
+      <div>Multi-page PDF, PostScript or SVG: one page per list entry</div>
+      <div><code>export([square(5), circle(3)], "sheets.pdf")</code></div>
 
       <div class="func"><code><a href="../reference/display/#render">render</a>(obj, convexity)</code></div>
       <div>Force full geometry evaluation</div>

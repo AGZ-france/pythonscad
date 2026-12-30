@@ -140,18 +140,29 @@ bool Parameters::valid(const std::string& name, Value::Type type)
 bool Parameters::validate_number(const std::string& name, double& out)
 {
   boost::optional<const Value&> value = lookup(name);
+
   if (!value || value->isUndefined()) {
     return false;
-  } else if (valid(name, *value, Value::Type::NUMBER)) {
-    if (value->getFiniteDouble(out)) {
-      return true;
-    } else {
-      LOG(message_group::Warning, loc, documentRoot(),
-          "%1$s(..., %2$s=%3$s) argument cannot be infinite or nan", caller, name, value->toString());
-      return false;
-    }
   }
-  return false;
+
+  if (!valid(name, *value, Value::Type::NUMBER)) {
+    return false;
+  }
+
+  if (!value->getFiniteDouble(out)) {
+    LOG(message_group::Warning, loc, documentRoot(),
+        "%1$s(..., %2$s=%3$s) argument cannot be infinite or nan", caller, name, value->toString());
+    return false;
+  }
+
+  return true;
+}
+
+void Parameters::print_range_warning(const std::string& name, const std::string& used)
+{
+  LOG(message_group::Warning, loc, documentRoot(),
+      "%1$s(..., %2$s=%3$s) argument is out of range, using %4$s", caller, name,
+      get(name).toEchoStringNoThrow(), used);
 }
 
 ContextFrame Parameters::to_context_frame() &&
@@ -198,8 +209,8 @@ static ContextFrame parse_without_defaults(Arguments arguments, const Location& 
           }
         }
         if (!found) {
-          LOG(message_group::Warning, loc, arguments.documentRoot(),
-              "variable %1$s not specified as parameter", quoteVar(name));
+          LOG(message_group::Warning, loc, arguments.documentRoot(), "unexpected argument %1$s",
+              quoteVar(name));
         }
       }
       named_arguments.insert(name);

@@ -59,6 +59,7 @@ Create a sphere centered at the origin.
     ```python
     sphere(r=1)
     sphere(d=2)
+    sphere(r=1, style="octa")
     sphere(func, fn=..., fa=..., fs=...)
     ```
 
@@ -68,6 +69,7 @@ Create a sphere centered at the origin.
 |-----------|------|---------|-------------|
 | `r` | number or function | `1` | Radius of the sphere, or a Python function `f(v) -> radius` |
 | `d` | number | — | Diameter (alternative to `r`; cannot specify both) |
+| `style` | string | `"orig"` | Tessellation style: `"orig"` (latitude rings) or `"octa"` (subdivided octahedron; poles and equator match `cylinder()` fragment count) |
 | `fn` | int | — | Number of segments for full circle |
 | `fa` | float | — | Minimum angle per segment |
 | `fs` | float | — | Minimum segment size |
@@ -100,6 +102,9 @@ The `r` parameter can be a Python function that receives a 3D direction vector a
     sphere(d=20).show()
 
     sphere(5, fn=100).show()
+
+    # Octahedral tessellation — fits axis-aligned cylinders without slivers
+    sphere(10, style="octa", fn=32).show()
     ```
 
 **OpenSCAD reference:** [sphere](https://en.wikibooks.org/wiki/OpenSCAD_User_Manual/Primitive_Solids#sphere)
@@ -189,10 +194,17 @@ Create a 3D solid from a list of vertices and face indices.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `points` | list of `[x, y, z]` | — | Vertex coordinates |
-| `faces` | list of index lists | — | Each face is a list of vertex indices (counterclockwise when viewed from outside) |
+| `faces` | list of index lists | — | Each face is a list of vertex indices, ordered **clockwise when viewed from outside**; all faces must be ordered the same way |
 | `convexity` | int | `2` | Maximum number of front/back faces a ray can intersect |
 | `triangles` | list | — | Deprecated alias for `faces` (triangles only) |
 | `colors` | list | — | Per-face colors |
+| `nurbs` | dict | — | Use the polyhedron as control cage of a smooth surface, see [NURBS Surfaces](nurbs.md) |
+
+!!! note "Face orientation"
+    If a closed polyhedron has **all** its faces the other way round (counter-clockwise
+    seen from outside), Python's `polyhedron()` turns them around instead of building
+    the solid inside out (the OpenSCAD language keeps the OpenSCAD behaviour). This is what happens with the triangles of [`mesh()`](properties.md#mesh),
+    which are ordered counter-clockwise. Faces with mixed orientation are not changed.
 
 **Examples:**
 
@@ -207,11 +219,11 @@ Create a 3D solid from a list of vertices and face indices.
     ]
     faces = [
         [0, 1, 2, 3],  # bottom
-        [4, 5, 6, 7],  # top
-        [0, 1, 5, 4],  # front
-        [1, 2, 6, 5],  # right
-        [2, 3, 7, 6],  # back
-        [3, 0, 4, 7],  # left
+        [7, 6, 5, 4],  # top
+        [4, 5, 1, 0],  # front
+        [5, 6, 2, 1],  # right
+        [6, 7, 3, 2],  # back
+        [7, 4, 0, 3],  # left
     ]
     polyhedron(pts, faces).show()
     ```

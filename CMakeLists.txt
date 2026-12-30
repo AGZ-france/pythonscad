@@ -82,6 +82,7 @@ set(ENABLE_HIDAPI "AUTO" CACHE STRING "Enable support for HIDAPI input driver")
 set_property(CACHE ENABLE_HIDAPI PROPERTY STRINGS "AUTO" "ON" "OFF")
 option(ENABLE_CGAL "Enable CGAL." ON)
 option(ENABLE_MANIFOLD "Enable Manifold." ON)
+option(ENABLE_OCCT "Enable exact B-Rep geometry via OpenCASCADE (experimental)." OFF)
 option(ALLOW_BUNDLED_HIDAPI "Allow usage of bundled HIDAPI library (Windows only)." OFF)
 option(ENABLE_PYTHON "Enable experimental Python Interpreter" ON)
 option(PYTHON_VERSION "Specify Exact Python Version" "")
@@ -356,7 +357,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL Emscripten)
     -sDISABLE_EXCEPTION_CATCHING=0
     -sEXIT_RUNTIME=1
     "-sEXPORTED_RUNTIME_METHODS=['ENV','ERRNO_CODES','FS','PATH','callMain','ccall','cwrap']"
-    "-sEXPORTED_FUNCTIONS=['_EmsInitPython','_EmsEvaluatePython','_EmsFinishPython','_malloc','_free','_main']"
+    "-sEXPORTED_FUNCTIONS=['_EmsInitPython','_EmsEvaluatePython','_EmsFinishPython','_EmsSetParameters','_EmsGetParameters','_malloc','_free','_main']"
     -sSTACK_SIZE=${STACKSIZE}
     -sINITIAL_MEMORY=134217728
     -sMAXIMUM_MEMORY=4GB
@@ -500,14 +501,16 @@ endif()
 set(OPENSCAD_LIB_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/objects")
 file(MAKE_DIRECTORY ${OPENSCAD_LIB_OUTPUT_DIR})
 
-# Default to Release build
-#if(NOT CMAKE_BUILD_TYPE)
-#  message(STATUS "CMAKE_BUILD_TYPE not specified.  Defaulting to 'Release'")
-#  message(STATUS "Usage: cmake -DCMAKE_BUILD_TYPE=[Debug|Release|RelWithDebInfo|MinSizeRel] .")
-#  set(CMAKE_BUILD_TYPE Release)
-#else()
-#  message(STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
-#endif()
+# Report the build type. Multi-config generators (e.g. Visual Studio) choose it at build time.
+get_property(OPENSCAD_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(OPENSCAD_MULTI_CONFIG)
+  message(STATUS "Build type: chosen at build time (${CMAKE_CONFIGURATION_TYPES})")
+elseif(CMAKE_BUILD_TYPE)
+  message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
+else()
+  message(STATUS "Build type: none, so the build is not optimized. "
+                 "Use -DCMAKE_BUILD_TYPE=RelWithDebInfo (or Release, Debug) to choose one.")
+endif()
 
 target_compile_options(OpenSCADLibInternal PUBLIC "$<$<CONFIG:DEBUG>:-DDEBUG>")
 target_compile_options(OpenSCADExe PUBLIC "$<$<CONFIG:DEBUG>:-DDEBUG>")
@@ -668,6 +671,7 @@ else()
 
   find_package(FontConfig 2.8.0 REQUIRED)
   message(STATUS "Fontconfig: ${FONTCONFIG_VERSION}")
+  target_include_directories(OpenSCADLibInternal SYSTEM PUBLIC ${FONTCONFIG_INCLUDE_DIR})
   target_link_libraries(OpenSCADLibInternal PUBLIC ${FONTCONFIG_LIBRARIES})
 
   find_package(GLIB2 2.26 REQUIRED)
@@ -764,6 +768,7 @@ endif()
 if(ENABLE_PYTHON)
   SET(PYTHON_SOURCES
     src/python/pyopenscad.cc
+    src/python/pymodulecleanup.cc
     src/python/pydata.cc
     src/python/pymod.cc
     src/python/pyfunctions.cc
@@ -774,12 +779,14 @@ if(ENABLE_PYTHON)
     src/python/py_extrude2.cc
     src/python/py_csg.cc
     src/python/py_analysis.cc
+    src/python/py_drc.cc
     src/python/py_ops.cc
     src/python/py_io.cc
     src/python/pywidget_bridge.cc
     src/python/pyconversion.cc
     src/python/python_runtime.cc
     src/geometry/patch.cc
+  src/geometry/select_check.cc
     src/core/node_clone.cc
     src/core/PullNode.cc
     src/core/WrapNode.cc
@@ -787,11 +794,13 @@ if(ENABLE_PYTHON)
     src/core/PatchNode.cc
     src/core/DebugNode.cc
     src/core/RepairNode.cc
+    src/core/CheckNode.cc
     src/core/OversampleNode.cc
 )
   if(ENABLE_LIBFIVE)
     list(APPEND PYTHON_SOURCES
-      src/python/FrepNode.cc)
+      src/python/FrepNode.cc
+      src/python/MeshSdf.cc)
   endif()
   add_library(OpenSCADPy ${PYTHON_SOURCES} )
   # _USE_MATH_DEFINES must be defined before cmath is included for M_PI on Windows
@@ -930,11 +939,21 @@ if(ENABLE_PYTHON)
         message(STATUS "Using full Python version from environment: ${PYTHON_FULL_VERSION}")
       else()
         # Try to detect full version by running python
+        message(STATUS "MSYS2 Python executable: C:/msys64/${CALLSTACK}64/bin/python.exe")
         execute_process(
-          COMMAND python --version
+          COMMAND "C:/msys64/${CALLSTACK}64/bin/python.exe" --version
           OUTPUT_VARIABLE PYTHON_VERSION_OUTPUT
+          ERROR_VARIABLE PYTHON_VERSION_ERROR
+          RESULT_VARIABLE PYTHON_VERSION_RESULT
           OUTPUT_STRIP_TRAILING_WHITESPACE
         )
+        if(NOT PYTHON_VERSION_RESULT EQUAL 0)
+          message(FATAL_ERROR
+            "Could not detect full Python version.\n"
+            "Output: ${PYTHON_VERSION_OUTPUT}\n"
+            "Error: ${PYTHON_VERSION_ERROR}"
+          )
+        endif()
         string(REGEX MATCH "Python ([0-9]+\\.[0-9]+\\.[0-9]+)" _ "${PYTHON_VERSION_OUTPUT}")
         SET(PYTHON_FULL_VERSION ${CMAKE_MATCH_1})
         message(STATUS "Auto-detected full Python version: ${PYTHON_FULL_VERSION}")
@@ -946,6 +965,7 @@ if(ENABLE_PYTHON)
 
     # These dll are actually used
     SET(PYTHON_EMBED_DEVPATH "${CMAKE_CURRENT_SOURCE_DIR}/python_embed")
+    SET(PYTHON_EMBED_EXE "${PYTHON_EMBED_DEVPATH}/python.exe")
     SET(PYTHON_EMBED_FILENAME "python-${PYTHON_FULL_VERSION}-embed-amd64.zip")
     SET(PYTHON_EMBED_ARCHIVE "${PYTHON_EMBED_DEVPATH}/${PYTHON_EMBED_FILENAME}")
     SET(PYTHON_EMBED_SHLIB "${PYTHON_EMBED_DEVPATH}/python${PYTHON_DLL_VER}.dll")
@@ -953,9 +973,21 @@ if(ENABLE_PYTHON)
 
     add_custom_command(
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-      COMMAND rm -rf python_embed && mkdir python_embed && cd python_embed && wget ${PYTHON_EMBED_URL} && bsdtar -xf ${PYTHON_EMBED_FILENAME} && rm ${PYTHON_EMBED_FILENAME} && rm python*._pth
+      COMMAND rm -rf python_embed && mkdir python_embed && cd python_embed && wget --show-progress --progress=bar:force:noscroll ${PYTHON_EMBED_URL} && bsdtar -xf ${PYTHON_EMBED_FILENAME} && rm ${PYTHON_EMBED_FILENAME} && rm python*._pth
       OUTPUT ${PYTHON_EMBED_SHLIB}
-    )
+      # Install pip and NumPy
+     COMMAND ${CMAKE_COMMAND}
+        -DPYTHON_DIR=${PYTHON_EMBED_DEVPATH}
+        -DPYTHON_EXE=${PYTHON_EMBED_EXE}
+        -DREQUIREMENTS=${CMAKE_CURRENT_SOURCE_DIR}/python_embed_requirements.txt
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/PreparePython.cmake
+
+     DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/PreparePython.cmake
+        ${CMAKE_CURRENT_SOURCE_DIR}/python_embed_requirements.txt
+
+     VERBATIM
+   )
     add_custom_target(tgt_python_embed DEPENDS ${PYTHON_EMBED_SHLIB})
     add_dependencies(OpenSCADPy tgt_python_embed)
 
@@ -1172,7 +1204,7 @@ if(ENABLE_HIDAPI STREQUAL "AUTO")
     message(STATUS "HidAPI: ${HIDAPI_VERSION_STRING}")
   elseif(ALLOW_BUNDLED_HIDAPI)
     set(HIDAPI_SRC_DIR "src/ext/hidapi")
-    file(STRINGS "${HIDAPI_SRC_DIR}/VERSION" HIDAPI_VERSION_STRING)
+    file(STRINGS "${HIDAPI_SRC_DIR}/VERSION.txt" HIDAPI_VERSION_STRING)
     target_include_directories(OpenSCADLibInternal SYSTEM PUBLIC "${HIDAPI_SRC_DIR}")
     set(INPUT_DRIVER_HIDAPI_SOURCES "${HIDAPI_SRC_DIR}/hid.c" src/gui/input/HidApiInputDriver.cc)
     target_compile_definitions(OpenSCADLibInternal PUBLIC ENABLE_HIDAPI)
@@ -1499,7 +1531,7 @@ if(NULLGL)
 endif()
 if(APPLE)
   target_compile_definitions(OpenSCADLibInternal PUBLIC OPENSCAD_OS="Mac OS X")
-  set(PLATFORM_SOURCES src/platform/PlatformUtils-mac.mm src/io/imageutils-macosx.cc src/platform/CocoaUtils.mm)
+  set(PLATFORM_SOURCES src/platform/PlatformUtils-mac.mm src/io/imageutils-lodepng.cc src/platform/CocoaUtils.mm)
   if(NOT HEADLESS)
     set(PLATFORM_SOURCES ${PLATFORM_SOURCES} src/gui/AppleEvents.cc)
   endif()
@@ -1639,6 +1671,7 @@ set(CORE_SOURCES
   src/core/customizer/Annotation.cc
   src/core/customizer/CommentParser.cc
   src/core/customizer/ParameterObject.cc
+  src/core/customizer/ParameterOverrides.cc
   src/core/customizer/ParameterSet.cc
   src/core/HelicoidalExtrude.cc
   src/core/HelicoidalExtrudeNode.h
@@ -1664,8 +1697,6 @@ set(CORE_SOURCES
   src/geometry/GeometryUtils.cc
   src/geometry/PolySet.cc
   src/geometry/PolySetBuilder.cc
-  src/geometry/Curve.cc
-  src/geometry/Surface.cc
   src/geometry/PolySetUtils.cc
   src/geometry/Polygon2d.cc
   src/geometry/Barcode1d.cc
@@ -1675,6 +1706,13 @@ set(CORE_SOURCES
   src/geometry/linear_extrude.cc
   src/geometry/rotate_extrude.cc
   src/geometry/organic_resample.cc
+  src/geometry/nurbs/NurbsSpec.cc
+  src/geometry/nurbs/NurbsCage.cc
+  src/geometry/nurbs/NurbsEvaluate.cc
+  src/geometry/nurbs/NurbsPatch.cc
+  src/geometry/facing_check.cc
+  src/geometry/drc_mesh.cc
+  src/geometry/slope_check.cc
   src/glview/Camera.cc
   src/glview/ColorMap.cc
   src/glview/CsgInfo.cc
@@ -2088,6 +2126,26 @@ endif()
 if (ENABLE_MANIFOLD AND ENABLE_CGAL)
   list(APPEND Sources ${MANIFOLD_CGAL_SOURCES})
 endif()
+if (ENABLE_OCCT)
+  # Exact B-Rep geometry (BRepGeometry) and exact STEP export.
+  find_package(OpenCASCADE CONFIG REQUIRED)
+  message(STATUS "OpenCASCADE: ${OpenCASCADE_VERSION}")
+  set(OCCT_TOOLKITS TKernel TKMath TKG2d TKG3d TKGeomBase TKGeomAlgo TKBRep TKTopAlgo TKPrim
+    TKBO TKBool TKShHealing TKMesh TKOffset TKXSBase)
+  if (TARGET TKDESTEP)
+    # OCCT >= 7.8 bundles all STEP toolkits into TKDESTEP
+    list(APPEND OCCT_TOOLKITS TKDESTEP)
+  else()
+    list(APPEND OCCT_TOOLKITS TKSTEP TKSTEPBase TKSTEPAttr TKSTEP209)
+  endif()
+  target_include_directories(OpenSCADLibInternal SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
+  target_link_libraries(OpenSCADLibInternal PUBLIC ${OCCT_TOOLKITS})
+  target_compile_definitions(OpenSCADLibInternal PUBLIC ENABLE_OCCT)
+   set_source_files_properties(src/geometry/brep/ExactShape.cc src/geometry/nurbs/NurbsBRep.cc
+     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+  list(APPEND Sources src/geometry/brep/BRepGeometry.cc src/geometry/brep/ExactShape.cc
+    src/geometry/nurbs/NurbsBRep.cc)
+endif()
 list(APPEND Sources
   src/openscad.cc
   ${CORE_SOURCES}
@@ -2287,6 +2345,7 @@ if(APPLE AND NOT APPLE_UNIX)
   if(ENABLE_GUI_TESTS)
     file(COPY
          ${CMAKE_SOURCE_DIR}/tests/data/basic-ux
+         ${CMAKE_SOURCE_DIR}/tests/data/libraries
          ${CMAKE_SOURCE_DIR}/tests/data/modulecache-tests
          DESTINATION ${BUNDLE_RESOURCES_DIR}/tests/data)
   endif()

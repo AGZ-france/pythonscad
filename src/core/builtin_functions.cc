@@ -182,6 +182,13 @@ Value builtin_rands(Arguments arguments, const Location& loc)
     LOG(message_group::Warning, "resetting number of results to 1");
     numresultsd = 1;
   }
+  // The same limit as for the number of elements of a range in a list comprehension. Without one,
+  // a large count made OpenSCAD run out of memory or abort.
+  if (numresultsd >= RangeType::MAX_LIST_COMPREHENSION_STEPS) {
+    LOG(message_group::Warning, loc, arguments.documentRoot(),
+        "rands() can't create more than %1$d results", RangeType::MAX_LIST_COMPREHENSION_STEPS - 1);
+    return Value::undefined.clone();
+  }
   auto numresults = boost_numeric_cast<size_t, double>(numresultsd);
 
   if (arguments.size() > 3) {
@@ -382,6 +389,15 @@ Value builtin_length(Arguments arguments, const Location& loc)
   return {double(arguments[0]->toStrUtf8Wrapper().get_utf8_strlen())};
 }
 
+// log(y) / log(base) can land one ulp below an exact result: log(1000) / log(10) is
+// 2.9999999999999996, so floor(log(1000)) was 2. log10() and log2() are exact for exact powers.
+static double log_base(double base, double y)
+{
+  if (base == 10.0) return std::log10(y);
+  if (base == 2.0) return std::log2(y);
+  return std::log(y) / std::log(base);
+}
+
 Value builtin_log(Arguments arguments, const Location& loc)
 {
   double x, y;
@@ -398,7 +414,7 @@ Value builtin_log(Arguments arguments, const Location& loc)
     x = arguments[0]->toDouble();
     y = arguments[1]->toDouble();
   }
-  return {log(y) / log(x)};
+  return {log_base(x, y)};
 }
 
 Value builtin_ln(Arguments arguments, const Location& loc)
@@ -1127,7 +1143,7 @@ Value builtin_import(Arguments arguments, const Location& loc)
   std::string type = parameters.get("type", "");
   std::string raw_filename = parameters.get("file", "");
 
-  std::string file = lookup_file(raw_filename, loc.filePath().parent_path().string(), ".");
+  std::string file = lookup_file(raw_filename, loc.filePath().parent_path().string());
   if (!file.empty()) handle_dep(file);
 
   if (type.empty()) {

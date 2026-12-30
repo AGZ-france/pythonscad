@@ -51,6 +51,8 @@ nav:
   - Downloads: downloads.md
   - Release Notes:
       - Overview: releases/index.md
+      - PythonSCAD v1.2.2: releases/PythonSCAD v1.2.2.md
+      - PythonSCAD v1.2.0: releases/PythonSCAD v1.2.0.md
       - PythonSCAD v1.1.2: releases/PythonSCAD v1.1.2.md
       - PythonSCAD v1.0.0: releases/PythonSCAD v1.0.0.md
       - PythonSCAD v0.20.0: releases/PythonSCAD v0.20.0.md
@@ -59,6 +61,7 @@ nav:
       - PythonSCAD v0.16.0: releases/PythonSCAD v0.16.0.md
   - Playground: /playground/
   - Installation: installation.md
+  - Slicer integration: slicer-integration.md
   - Libraries:
       - Overview: libraries/index.md
       - Creating and publishing: libraries/creating.md
@@ -95,6 +98,7 @@ nav:
       - Object Properties: reference/properties.md
       - Object Model: reference/object_model.md
       - Display and Export: reference/display.md
+      - Exact Geometry (STEP): reference/exact-geometry.md
       - Multi-tool Export: reference/multitool.md
       - I/O and Integration: reference/io.md
       - Math Functions: reference/math.md
@@ -108,8 +112,10 @@ nav:
       - Align and Handles: reference/align.md
       - Roof: reference/roof.md
       - Fillet: reference/fillet.md
+      - NURBS Surfaces: reference/nurbs.md
       - Organic: reference/organic.md
       - Mesh Operations: reference/repair.md
+      - Design Rule Checks: reference/drc.md
       - GUI and Utility: reference/gui.md
   - Examples: examples.md
   - Cheat-Sheet: cheatsheet.md

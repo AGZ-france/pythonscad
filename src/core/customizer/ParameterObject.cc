@@ -1,3 +1,4 @@
+
 #include "core/customizer/ParameterObject.h"
 
 #include <boost/algorithm/string.hpp>
@@ -33,6 +34,20 @@ bool set_enum_value(json& o, const std::string& name, const EnumParameter::EnumI
 }
 
 }  // namespace
+
+json ParameterObject::describe() const
+{
+  json o;
+  o["name"] = name_;
+  if (!description_.empty()) {
+    o["caption"] = description_;
+  }
+  if (!group_.empty()) {
+    o["group"] = group_;
+  }
+  o.merge_patch(jsonValue());
+  return o;
+}
 
 bool BoolParameter::importValue(boost::property_tree::ptree encodedValue, bool store)
 {
@@ -75,7 +90,7 @@ StringParameter::StringParameter(const std::string& name, const std::string& des
     maximumSize(maximumSize)
 {
   if (maximumSize && defaultValue.size() > *maximumSize) {
-    maximumSize = defaultValue.size();
+    this->maximumSize = defaultValue.size();
   }
 }
 
@@ -307,7 +322,6 @@ void EnumParameter::apply(Assignment *assignment) const
   }
 }
 
-
 bool CustomParameter::importValue(boost::property_tree::ptree encodedValue, bool store)
 {
   try {
@@ -536,7 +550,6 @@ std::unique_ptr<ParameterObject> ParameterObject::fromAssignment(const Assignmen
     if (group == "Hidden") return nullptr;
   }
 
-
   const Annotation *customTypeAnnotation = assignment->annotation("CustomType");
   if (customTypeAnnotation) {
     const auto *typeExpr = dynamic_cast<const Literal *>(customTypeAnnotation->getExpr().get());
@@ -557,8 +570,8 @@ std::unique_ptr<ParameterObject> ParameterObject::fromAssignment(const Assignmen
           }
         }
       }
-      return std::make_unique<CustomParameter>(name, description, group,
-                                               typeExpr->toString(), defaultJson);
+      return std::make_unique<CustomParameter>(name, description, group, typeExpr->toString(),
+                                               defaultJson);
     }
   }
 

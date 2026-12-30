@@ -75,12 +75,12 @@ def filetage(hauteur, dMajor, pas, bExtern) :
         
         return h1.translate([0,0,pas/2]) | h2| h3.translate([0,0,pas/2]) | cylinder(h=hauteur, r=rH, fn=300);
     else:
-        a = 360*(hauteur+0.1-pas)/pas;
+        a = 360*(hauteur-pas)/pas;
         rH = rMajor+0.15-hP;
         
         trB=trapezeB(hP, l)
         h1=trB.helicoidal_extrude(angle =a, step=pas, fn=300, xOffset=rH)
-        h1.translate([0,0,pas/2])
+        h1=h1.translate([0,0,pas/2])
         h2=trB.helicoidal_extrude(angle=120, convexity = 2, fs=20, step=pas, fn=60, xOffset=rH, xOffsetEnd=rH+hP*0.9,xScaleEnd=0.2, yScaleEnd=0.1) 
         h2=h2.translate([0,0,hauteur-pas/2])
         h2=h2.rotate([0,0,360*(hauteur-pas)/pas])

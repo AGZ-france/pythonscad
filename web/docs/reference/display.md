@@ -37,11 +37,19 @@ Passing a list of solids implicitly creates a union.
     show([cube(5).right(5 * i) for i in range(5)])
     ```
 
+!!! warning "Deprecated: `output()`"
+    `output()` / `obj.output()` is a deprecated alias for `show()` /
+    `obj.show()`. Prefer `show()` in new code.
+
 ---
 
 ## export
 
-Export an object to a file. Supports STL, 3MF, OFF, AMF, and other formats based on the file extension.
+Export an object to a file. Supports STL, 3MF, OFF, and other formats based on the file extension.
+
+A `.step` file contains triangles by default; with
+[exact geometry](exact-geometry.md) enabled it contains the exact surfaces
+(true spheres, cylinders, ...) wherever the model allows.
 
 `export()` writes the file only when `preview` is false: F6 in the GUI,
 CLI `--render`, or a CLI mesh `-o` format such as STL/3MF. During F5
@@ -61,7 +69,7 @@ preview (and CLI echo/PNG without `--render`) it is a no-op, so use
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `obj` | solid or dict | Object to export, or a dict of `{"name": solid}` for multi-object 3MF |
+| `obj` | object, list or dict | Object to export, a list of objects for multi-page PDF / PostScript / SVG, or a dict of `{"name": solid}` for multi-object 3MF |
 | `file` | string | Output file path (format determined by extension) |
 
 **Examples:**
@@ -96,7 +104,7 @@ entry, all packed into the output file:
 * **3MF only.** For non-3MF extensions, dict values that aren't
   recognised as solids are filtered first; `TypeError: This Format
   can at most export one object` is raised only when more than one
-  recognised value remains. STL / OFF / AMF / etc. therefore still
+  recognised value remains. STL / OFF / etc. therefore still
   work for a dict that yields zero or one recognised value after
   filtering.
 * **`dict` only (including `dict` subclasses).** Mapping types that
@@ -117,6 +125,59 @@ This is a lower-level form that can be used with
 `dict(exporter.parts())`. For most multi-tool / multi-color models,
 prefer `exporter.export(single_file="model.3mf")`; it computes the
 cumulative-difference split and writes the named parts into one 3MF file.
+
+### PostScript export
+
+The `.ps` format fits what you give it:
+
+* **2D objects** become printable pages in true size (1 unit = 1 mm). Each
+  drawing is centered on the smallest paper from A4 to A0 it fits on, in
+  portrait or landscape. A larger drawing gets a page of its own size.
+  Fill and stroke follow the SVG export options, on the command line for
+  example `-O export-svg/fill=true`.
+* **3D objects** are unfolded to a paper model: A4 sheets to cut out, fold
+  and glue.
+
+### Multi-page PDF, PostScript and SVG export
+
+Passing a `list` with a `.pdf`, `.ps` or `.svg` file name writes one page per
+entry into a single document:
+
+=== "Python"
+
+    ```python
+    from pythonscad import *
+
+    front = square([80, 50])
+    side  = square([30, 50])
+    lid   = circle(r=20)
+    export([front, side, lid], "sheets.pdf")
+    export([front, side, lid], "sheets.ps")
+    export([front, side, lid], "sheets.svg")
+    ```
+
+* **PDF:** each page is centered on its own. With the orientation setting
+  "Auto" it also picks its own orientation. 3D objects are unfolded to paper models as usual and can
+  take several pages.
+* **PostScript:** paper size and orientation are chosen for each page. With
+  3D objects, every entry is unfolded on sheets of its own. 2D and 3D
+  objects in one list raise `TypeError`.
+* **SVG:** 2D objects only, anything else raises `TypeError`. SVG has no
+  pages of its own, so the pages are written the way Inkscape 1.2 and
+  newer does it. Programs without support for these pages, such as web
+  browsers, show only the first one.
+* **Reading an SVG page back:** the pages are also layers named `page1`,
+  `page2`, ..., so `osimport("sheets.svg", layer="page2")` returns only
+  the second one. The drawing keeps its size, but not its original
+  position.
+* **Several objects on one page:** nest them, as in
+  `export([[front, lid], side], "sheets.pdf")`, or union them first.
+  Before pages were supported, a flat list was unioned into one drawing.
+  Other formats such as STL or DXF still do that.
+* **Empty objects** are skipped with a warning and do not count as a page.
+  If all of them are empty, `export()` raises `ValueError`.
+* A list with a single entry gives the same file as exporting that object
+  directly.
 
 ---
 
